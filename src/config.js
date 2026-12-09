@@ -64,6 +64,12 @@ export const CONFIG = {
   // 版 0.0.4 の大きさ(V004-design 1 章)。絵だけ大きくする(当たり・BOSS_R・playerRadius は変えない)
   bossScale: 1.6, // ボスの絵の倍率(?boss=1.0〜2.2、N-12)
   meScale: 1.4, // 自キャラの絵の倍率(?me=1.0〜2.0、N-13)
+  // カメラ(V004-design 1.3・1.4・3.4)
+  lowView: 0.15, // アビリティを押している間の視点の下げ(床の縦の縮み)の最大。0 で切れる(?low=0〜0.3、N-14)
+  lowSec: 1.2, // 下がり切るまでの秒(?lowsec=0.2〜5)
+  bossFit: 0.86, // 横向きで予兆の無い間、ボスを入れるためにプレイヤーを下げて映してよい一番下の高さ(窓の上からの割合。ふだんは 0.70、D182)。null で切れる(?bossfit=off、N-6)
+  // ※ 設計書 1.3 の 0.58 は向きが逆(58 % に上げると上に映る所が狭まりボスが入らない)ので、ねらいに合わせて 0.86(縦と同じ)にした(V004-7 の報告)
+  punch: 1, // カメラの寄せの倍率(?punch=0〜2。0 で切れる)
   zoneGraceMs: 300, // 区域の名残(D250、N-11):連打区域の始まりの前と終わりの後この ms の押しは、敵の番でも罰(D238)を当てず何もしない。0 で切れる(?zonegrace=0〜600)
   zoneHitStopMs: 40, // 区域の押しのヒットストップ(フィールドの演出だけ、D224、仮) // 区域の攻撃力 = 1 発 × 使った数 × これ(D220)
   counterRed: 4, // 押して当たらなかった(大成功、COUNTER!)
@@ -216,6 +222,11 @@ export function applyV004Params(q) {
   CONFIG.zoneGraceMs = urlNum(q, 'zonegrace', CONFIG.zoneGraceMs, 0, 600);
   CONFIG.bossScale = urlNum(q, 'boss', CONFIG.bossScale, 1, 2.2);
   CONFIG.meScale = urlNum(q, 'me', CONFIG.meScale, 1, 2);
+  CONFIG.lowView = urlNum(q, 'low', CONFIG.lowView, 0, 0.3);
+  CONFIG.lowSec = urlNum(q, 'lowsec', CONFIG.lowSec, 0.2, 5);
+  const bf = (q.get('bossfit') || '').toLowerCase();
+  CONFIG.bossFit = bf === 'off' || bf === '0' ? null : urlNum(q, 'bossfit', CONFIG.bossFit, 0.7, 0.92);
+  CONFIG.punch = urlNum(q, 'punch', CONFIG.punch, 0, 2);
 }
 
 // 手動オフセットは入力の種類ごと(input.md 2 章)。CONFIG.offsetMs は今使っている種類の値(useOffsetOf で切り替える)

@@ -30,6 +30,9 @@ function scaleAt(x, y, kx, ky = kx) { g.translate(x, y); g.scale(kx, ky); g.tran
 const TANK_POS = { x: 600, y: 360 }, TANK_R = 18;
 // キャラクターの部品(設計書 7.2 の 1)。1 回だけ作る。高さ Z は画面で Z × HEIGHT_K だけ上に描く(1.2)
 const HEIGHT_K = 1.0;
+// 視点を下げた時のキャラの背(1.4):画面での背 hv = 1 + 2d。縦に sy で縮んで描かれるので部品へは HEIGHT_K × hv / sy を渡す
+const charHK = () => { const d = S?.lowD || 0; return HEIGHT_K * (1 + 2 * d) / (1 - d); };
+const meStretch = (t) => 1; // 自機の背の伸び(3.2、段 4 で入れる)
 const bossArt = createBoss({ r: BOSS_R }), playerArt = createAlly('player'), tankArt = createAlly('tank');
 let tankGuard = 0, tankGuardT = null; // タンクの構え(0.2 秒で寄せる、7.2 の 4)
 // フィールドの 1 px が画面の何ドットか(7.2 の 7。Node の確かめ道具では getTransform が値を返さないので 1)
@@ -282,19 +285,32 @@ function cameraOn() {
 }
 function setCamera(on) { lsSet('mockCamera', on ? 'on' : 'off'); }
 const fitZoom = () => Math.min(VIEW.w / FIELD.w, VIEW.h / FIELD.h); // フィールド全体が入るズーム(?camera=off)
-function camApply() {
-  const c = S.cam;
-  g.translate(VIEW.w / 2, VIEW.h / 2); g.scale(c.zoom, c.zoom); g.translate(-c.x, -c.y);
-  viewScale *= c.zoom; // 文字の最小の大きさ(minPx)もズームの分
+// 描く時のカメラ(V004-design 1.4・3.4):論理のカメラ S.cam(追う所・camClamp・camLowY は今のまま)に、
+//  視点の下げ(床の縦を sy に縮める。プレイヤーの映る高さは変えない)とカメラの寄せ(ズーム + ボスの方へずらす)を足した物。
+//  座標の変え方はここ 1 か所:{ x, y = 中心, zx = 横の倍率, zy = 縦の倍率, sy = 床の縦の縮み }
+function camR(c = S.cam) {
+  if (!S || c !== S.cam) return { x: c.x, y: c.y, zx: c.zoom, zy: c.zoom, sy: 1 };
+  const d = S.lowD || 0, sy = 1 - d, pu = S.punchNow || { z: 0, ox: 0, oy: 0 };
+  const z = c.zoom * (1 + 0.27 * d) * (1 + pu.z), py = S.player.y;
+  return { x: c.x + pu.ox, y: py - (py - c.y) / sy + pu.oy, zx: z, zy: z * sy, sy };
 }
-// 画面に映るフィールドの範囲 { x0, y0, x1, y1 }
-function camView(c = S.cam) { const hw = VIEW.w / 2 / c.zoom, hh = VIEW.h / 2 / c.zoom; return { x0: c.x - hw, y0: c.y - hh, x1: c.x + hw, y1: c.y + hh }; }
+const camSy = () => (S ? 1 - (S.lowD || 0) : 1); // 画面の縦の倍率(床の縦の縮み)
+// フィールドの座標 → 窓の座標(ARENA の左上が 0)
+function toScreen(x, y, r = camR()) { return { x: VIEW.w / 2 + (x - r.x) * r.zx, y: VIEW.h / 2 + (y - r.y) * r.zy }; }
+let TEXT_SY = 1; // カメラの中の文字は縮めない(1.4):文字を描く時だけその点を中心に縦を 1 / sy 倍に戻す
+function camApply() {
+  const r = camR();
+  g.translate(VIEW.w / 2, VIEW.h / 2); g.scale(r.zx, r.zy); g.translate(-r.x, -r.y);
+  viewScale *= r.zx; // 文字の最小の大きさ(minPx)もズームの分
+}
+// 画面に映るフィールドの範囲 { x0, y0, x1, y1 }(描く時のカメラ)
+function camView(c = S.cam) { const r = camR(c), hw = VIEW.w / 2 / r.zx, hh = VIEW.h / 2 / r.zy; return { x0: r.x - hw, y0: r.y - hh, x1: r.x + hw, y1: r.y + hh }; }
 function camClamp(c, py = S?.player?.y) {
   const hw = VIEW.w / 2 / c.zoom, hh = VIEW.h / 2 / c.zoom;
   c.x = hw * 2 >= FIELD.w ? FIELD.w / 2 : Math.max(hw, Math.min(FIELD.w - hw, c.x));
   // カメラが動く時は下の端より先も映す(プレイヤーを下寄りに保つため、portrait 3 章・camera 2 章、D170・D182)
   // 上の端も、プレイヤーを目標の高さ(縦 86 %・横 70 %)に置くのに要る分だけ先を映す(D183)。左右は今のまま止まる
-  if (lowCam()) { const top = py == null ? hh : Math.min(hh, camLowY(c, py)); c.y = hh * 2 >= FIELD.h ? Math.max(Math.min(FIELD.h / 2, top), c.y) : Math.max(top, c.y); }
+  if (lowCam()) { const top = py == null ? hh : Math.min(hh, c.fitNow ? camLowYAt(c, py, CONFIG.bossFit) : camLowY(c, py)); /* ボス入れ(N-6)の間はその高さまで */ c.y = hh * 2 >= FIELD.h ? Math.max(Math.min(FIELD.h / 2, top), c.y) : Math.max(top, c.y); }
   else c.y = hh * 2 >= FIELD.h ? FIELD.h / 2 : Math.max(hh, Math.min(FIELD.h - hh, c.y));
 }
 // プレイヤーを下寄りに映すか(カメラが動く時は縦も横も。D182 で横向き〈PC・スマホ〉にも広げた)
@@ -305,7 +321,7 @@ const camAnchor = () => ANCHOR_Q ?? (MOBILE.on && MOBILE.portrait ? PORTRAIT.anc
 // プレイヤーが窓の上から camAnchor() の所に映るカメラの中心の y(前は「大きな輪の下端が窓の下の縁の 8 px 上」、D170)
 function camLowY(c, py) { return py - (camAnchor() - 0.5) * VIEW.h / c.zoom; }
 // 輪の下端から窓の下の縁まで(縦は CSS px、横向きは画面の座標 800×500 の px。負なら輪が窓の下の縁で切れている)
-function ringGapPx(c = S.cam, py = S.player.y) { return (VIEW.h / 2 - (py - c.y) * c.zoom - PORTRAIT.ringR * c.zoom) * (MOBILE.on && MOBILE.portrait ? MOBILE.s : 1); }
+function ringGapPx(c = S.cam, py = S.player.y) { const r = camR(c); return (VIEW.h / 2 - (py - r.y) * r.zy - PORTRAIT.ringR * r.zy) * (MOBILE.on && MOBILE.portrait ? MOBILE.s : 1); }
 // タンクの後ろの安全帯の真ん中(大技の予兆の間に画面に入れる)
 function shadowCenter(a) { const ang = Math.atan2(TANK_POS.y - BOSS_POS.y, TANK_POS.x - BOSS_POS.x), L = a.def.length / 2; return { x: TANK_POS.x + Math.cos(ang) * L, y: TANK_POS.y + Math.sin(ang) * L }; }
 function updateCamera(dt, t) {
@@ -326,11 +342,16 @@ function updateCamera(dt, t) {
   if (live.length) z = Math.min(z, 1.0);
   if (shadow || big) z = 0.85;
   if (mob) z *= 0.9;
-  const [zMin, zMax] = mob ? [0.8, 1.1] : [0.85, 1.2];
+  // N-6(1.3、案 A):横向きで予兆が 1 つも無い間は、ボスの絵の上の端が窓の上から 40 px に入るまでカメラを上げてよい(プレイヤーは窓の上から bossFit より下には映さない)。ズームの下限もこの時だけ 0.80
+  const fit = bossFitOn(live, frozen0(t)), fitTop = BOSS_POS.y - 1.6 * BOSS_R * bossK();
+  const [zMin, zMax] = mob || fit ? [0.8, mob ? 1.1 : 1.2] : [0.85, 1.2];
+  if (fit && p.y > fitTop) z = Math.min(z, Math.max(zMin, (CONFIG.bossFit * VIEW.h - 40) / (p.y - fitTop)));
   z = Math.max(zMin, Math.min(zMax, z));
   c.zoom += (z - c.zoom) * (1 - Math.exp(-dt / 0.6));
   // 動けない時(貯めフェーズ・カウントダウン)はカメラも動かさない
-  const frozen = inCharge(t) || phase === 'countdown';
+  const frozen = frozen0(t);
+  c.fitNow = fit;
+  const lowY = (py) => (fit ? camLowYAt(c, py, CONFIG.bossFit) : camLowY(c, py)); // プレイヤーの映る高さの下限(ボス入れの間は bossFit)
   if (!frozen) {
     // ボス寄せ:自機からボスへの向きに距離の 0.2 倍(最大 150 px。スマホ 0.3 倍・最大 200 px、D156)
     // スマホの縦は PC と同じ 0.2 倍・最大 150 px(portrait 3 章、D166)
@@ -339,6 +360,7 @@ function updateCamera(dt, t) {
     const low = lowCam();
     // プレイヤーを下寄りの位置に(縦 86 %・横向き 70 %、D182)。上向きの先読み・ボス寄せはここで止まり、下向きの先読みでは上がってよい(D170)
     if (low) ty = Math.max(camLowY(c, p.y), camLowY(c, p.y) + c.ly * lf + (bd > 0 ? bdy / bd * bl : 0));
+    if (low && fit) ty = Math.max(lowY(p.y), Math.min(ty, fitTop - 40 / c.zoom + VIEW.h / 2 / c.zoom));
     if (shadow || big) { // 安全帯・安全な所が画面に入るように
       const sc = shadow ? shadowCenter(shadow) : bigSafePoint(big), hw = VIEW.w / 2 / c.zoom - 60, hh = VIEW.h / 2 / c.zoom - 60;
       tx = Math.max(sc.x - hw, Math.min(sc.x + hw, tx)); ty = Math.max(sc.y - hh, Math.min(sc.y + hh, ty));
@@ -347,7 +369,7 @@ function updateCamera(dt, t) {
     c.x += (tx - c.x) * k; c.y += (ty - c.y) * k;
     // 下へ動く時はなめらかさを待たずに付いて行く(輪の下端をレーンにかけない)。大技・大移動の予兆の間は安全な所を見せる方を先に(D162)
     // 予兆の後などカメラ側が離れていた時は、跳ばずに速めに戻す(自機が下へ動いた分 + 400 フィールド px/秒。1 フレームの動きを窓の幅の 2 % 以下に)
-    if (low && !shadow && !big) { const ly0 = camLowY(c, p.y); if (c.y < ly0) c.y = Math.min(ly0, c.y + Math.max(0, p.y - (c.prevPy ?? p.y)) + PORTRAIT.catchUp * dt); }
+    if (low && !shadow && !big) { const ly0 = lowY(p.y); if (c.y < ly0) c.y = Math.min(ly0, c.y + Math.max(0, p.y - (c.prevPy ?? p.y)) + PORTRAIT.catchUp * dt); }
     camClamp(c);
     camCapStep(c, ox, oy, dt, t);
   } else {
@@ -358,6 +380,49 @@ function updateCamera(dt, t) {
     camCapStep(c, ox, oy, dt, t);
   }
   c.prevPy = p.y;
+  c.fit = fit;
+  updateCamFx(dt, t, live.length > 0 && !!(shadow || big));
+}
+function frozen0(t) { return inCharge(t) || phase === 'countdown'; }
+// プレイヤーが窓の上から anchor の所に映るカメラの中心の y
+function camLowYAt(c, py, anchor) { return py - (anchor - 0.5) * VIEW.h / c.zoom; }
+// N-6 のボス入れをするか:横向き(PC・横のスマホ)・カメラが動く・予兆が 1 つも無い・動ける時
+function bossFitOn(live, frozen) { return CONFIG.bossFit != null && lowCam() && !(MOBILE.on && MOBILE.portrait) && !live.length && !frozen && ANCHOR_Q == null; }
+// 視点の下げ(N-14)と寄せ(3.4)を進める。bigTele = 大技・大移動の予兆の間(安全な所を見せている間、D162)
+function updateCamFx(dt, t, bigTele) {
+  // 視点の下げ:押している間 d = low × smoothstep(h / lowsec)。離したら時定数 0.25 秒で 0 へ。カメラ固定では 0、揺れを減らす設定では半分。大技の予兆の間は新しく下げない(下がった分は保つ)
+  const low = cameraOn() ? (CONFIG.lowView || 0) * (REDUCED_MOTION ? 0.5 : 1) : 0;
+  const ch = S.charging;
+  let want = 0;
+  if (low > 0 && ch) { const u = Math.min(1, Math.max(0, (t - ch.start) / (CONFIG.lowSec || 1.2))); want = low * u * u * (3 - 2 * u); }
+  const d0 = S.lowD || 0;
+  if (want >= d0) S.lowD = bigTele ? d0 : want;
+  else S.lowD = ch && bigTele ? d0 : want + (d0 - want) * Math.exp(-dt / 0.25);
+  if (S.lowD < 1e-4) S.lowD = 0;
+  // 寄せ:k は立ち上がりで 0 → 1、戻りで 1 → 0(どちらも ease-out)
+  const pu = S.punch;
+  let pk = 0;
+  if (pu) { const e = S.t - pu.at; if (e < pu.rise) { const u = e / pu.rise; pk = 1 - (1 - u) * (1 - u); } else if (e < pu.rise + pu.fall) { const u = (e - pu.rise) / pu.fall; pk = (1 - u) * (1 - u); } else S.punch = null; }
+  const c = S.cam, bdx = BOSS_POS.x - c.x, bdy = BOSS_POS.y - c.y, bl = Math.hypot(bdx, bdy) || 1;
+  const want2 = pu && pk > 0 ? { z: pu.Z * pk, ox: bdx / bl * pu.P * pk / c.zoom, oy: bdy / bl * pu.P * pk / c.zoom } : { z: 0, ox: 0, oy: 0 };
+  // 1 フレームの動き:寄せの分も含めて窓の幅の 2 % を超えない(寄せの分の動きを抑える)
+  const prev = S.punchNow || { z: 0, ox: 0, oy: 0 };
+  const lim = 0.02 * VIEW.w * 60 * Math.max(dt, 1e-3) / c.zoom, mv = Math.hypot(want2.ox - prev.ox, want2.oy - prev.oy) + Math.abs(want2.z - prev.z) * VIEW.w / 2 / c.zoom;
+  const kk = mv > lim ? lim / mv : 1;
+  S.punchNow = { z: prev.z + (want2.z - prev.z) * kk, ox: prev.ox + (want2.ox - prev.ox) * kk, oy: prev.oy + (want2.oy - prev.oy) * kk };
+  // 描く時のカメラの 1 フレームの動き(1/60 秒あたりの画面の px。確かめ用)
+  const r = camR(), q = toScreen(S.player.x, S.player.y, r), pq = c.prevScr;
+  if (pq && dt > 0) { const st = Math.hypot(q.x - pq.x, q.y - pq.y) * (1 / 60) / dt; if (st > (c.maxStepR || 0) && Math.hypot(S.player.x - c.prevP.x, S.player.y - c.prevP.y) < 1e-6) c.maxStepR = st; }
+  c.prevScr = q; c.prevP = { x: S.player.x, y: S.player.y };
+}
+// カメラの寄せ(3.4):kind = 'counter' | 'big'(大技の返し・連打の締めくくり) | 'break'。揺れを減らす設定・大技・大移動の予兆の間はしない
+const PUNCH = { counter: { Z: 0.04, P: 16, rise: 0.08, fall: 0.35 }, big: { Z: 0.06, P: 24, rise: 0.08, fall: 0.35 }, break: { Z: 0.10, P: 40, rise: 0.1, fall: 0.6 } };
+function camPunch(kind) {
+  const m = CONFIG.punch || 0, P = PUNCH[kind];
+  if (!(m > 0) || !P || calmFx() || !cameraOn()) return;
+  if (S.attacks.some((a) => a.geo && !a.done && S.t >= a.teleTime && (a.def.shape === 'tankshadow' || bigSafePoint(a)))) return;
+  if (S.punch && S.punch.Z >= P.Z * m && S.t - S.punch.at < S.punch.rise + S.punch.fall * 0.5) return; // 強い寄せの途中は弱い寄せで上書きしない
+  S.punch = { at: S.t, Z: P.Z * m, P: P.P * m, rise: P.rise, fall: P.fall };
 }
 // カメラの中心の 1 フレームの動きの上限:窓の幅の 1.9 %(1/60 秒あたり。どの場合も。予兆の始まりに安全な所へ寄る時も、D185)
 const CAM_STEP_MAX = 0.019;
@@ -421,7 +486,7 @@ function triangle(x, y, ang, size, fill, stroke) {
 const cueAll = []; // このフレームに描いた三角・▲ の場所(窓の座標)。縦の HUD を薄くする判定用
 function drawOffscreenCues(t, beat, pulse) {
   cueAll.length = 0;
-  const c = S.cam, view = camView(), toScr = (x, y) => ({ x: VIEW.w / 2 + (x - c.x) * c.zoom, y: VIEW.h / 2 + (y - c.y) * c.zoom });
+  const c = S.cam, rc = camR(), view = camView(), toScr = (x, y) => toScreen(x, y, rc);
   // 予兆
   for (const a of S.attacks) {
     if (!a.geo || a.done || t < a.teleTime) continue;
@@ -444,7 +509,7 @@ function drawOffscreenCues(t, beat, pulse) {
   const target = inside ? 0 : 1, last = c.bossAt ?? performance.now() / 1000, now = performance.now() / 1000;
   c.bossK += (target - c.bossK) * Math.min(1, (now - last) / 0.2 * 2.5); c.bossAt = now;
   const k = Math.max(0, Math.min(1, c.bossK)), bs = toScr(BOSS_POS.x, BOSS_POS.y);
-  const head = { x: bs.x, y: bs.y - (BOSS_R * bossK() + 36) * c.zoom }, dx = bs.x - VIEW.w / 2, dy = bs.y - VIEW.h / 2, edge = edgePoint(dx || 0.001, dy, 24 + 14);
+  const head = { x: bs.x, y: bs.y - (BOSS_R * bossK() + 36) * rc.zy }, dx = bs.x - VIEW.w / 2, dy = bs.y - VIEW.h / 2, edge = edgePoint(dx || 0.001, dy, 24 + 14);
   const x = head.x + (edge.x - head.x) * k, y = head.y + (edge.y - head.y) * k;
   const angIn = Math.PI / 2, angOut = Math.atan2(dy, dx), ang = angIn + Math.atan2(Math.sin(angOut - angIn), Math.cos(angOut - angIn)) * k;
   const size = minPx(18 + 10 * k, 18 + 10 * k) * (1 + 0.08 * pulse * k);
@@ -2353,7 +2418,7 @@ function drawPortrait(now) {
   g.save(); place(ARENA.x, ARENA.y, F.x, F.y, M.s); g.translate(ARENA.x, ARENA.y); g.beginPath(); g.rect(0, 0, VIEW.w, VIEW.h); g.clip();
   drawOffscreenCues(S.t, beatAt(S.t), beatPulse(S.t));
   g.restore(); viewScale = 1;
-  { const bb = bossArtBox(), c = S.cam, sy = (y) => F.y + (VIEW.h / 2 + (y - c.y) * c.zoom) * M.s, sx = (x) => F.x + (VIEW.w / 2 + (x - c.x) * c.zoom) * M.s; const x0 = sx(bb.x0), x1 = sx(bb.x1), y0 = sy(bb.y0), y1 = sy(bb.y1);
+  { const bb = bossArtBox(), a0 = toScreen(bb.x0, bb.y0), a1 = toScreen(bb.x1, bb.y1); const x0 = F.x + a0.x * M.s, x1 = F.x + a1.x * M.s, y0 = F.y + a0.y * M.s, y1 = F.y + a1.y * M.s;
     M.bossTop = x1 > F.x && x0 < F.x + F.w && y1 > F.y && y0 < F.y + PORTRAIT.topInset + 20; } // ボスの絵が上の HUD に重なるか
   M.topCue = cueAll.some((q) => { const cx = F.x + q.x * M.s, cy = F.y + q.y * M.s; return cy < F.y + PORTRAIT.topInset + 20 || (cx < P.mult.x + 170 * P.mult.k && cy < H0.y + H0.h); });
   // HP・MP の帯
@@ -2479,6 +2544,7 @@ function rrect(x, y, w, h, r) {
   if (g.roundRect) g.roundRect(x, y, w, h, r); else g.rect(x, y, w, h);
 }
 function neonText(text, x, y, color, size, align = 'center', weight = 'bold') {
+  if (TEXT_SY !== 1) { const k = TEXT_SY; TEXT_SY = 1; g.save(); scaleAt(x, y, 1, 1 / k); neonText(text, x, y, color, size, align, weight); g.restore(); TEXT_SY = k; return; }
   g.font = `${weight} ${size}px sans-serif`; g.textAlign = align; g.textBaseline = 'middle';
   g.save();
   g.globalCompositeOperation = 'lighter';
@@ -2498,6 +2564,7 @@ function bar(x, y, w, h, frac, fg, bg = 'rgba(255,255,255,0.08)', trail = null, 
   }
 }
 function smallText(text, x, y, color, size = 12, align = 'left', weight = 'normal') {
+  if (TEXT_SY !== 1) { const k = TEXT_SY; TEXT_SY = 1; g.save(); scaleAt(x, y, 1, 1 / k); smallText(text, x, y, color, size, align, weight); g.restore(); TEXT_SY = k; return; }
   g.font = `${weight} ${size}px sans-serif`; g.textAlign = align; g.textBaseline = 'middle'; g.fillStyle = color; g.fillText(text, x, y);
 }
 
@@ -2715,7 +2782,7 @@ function drawArena() {
   }
   if (chg) { g.fillStyle = 'rgba(30,70,200,0.18)'; g.fillRect(0, 0, VIEW.w, VIEW.h); }
 
-  g.save(); camApply(); // ここから下はフィールドの座標(カメラの中)
+  g.save(); camApply(); TEXT_SY = camSy(); // ここから下はフィールドの座標(カメラの中)
   // 予兆
   for (const a of S.attacks) {
     if (!a.geo || a.done) continue;
@@ -2756,14 +2823,14 @@ function drawArena() {
   // ダメージの数字
   // いつも見える範囲の中に出す。ボスが外の時は、ボスの向きの端(ピンクの三角の内側の横)に寄せる(D247)
   S.popups = S.popups.filter((q) => t - q.at < 0.8);
-  const pv = camView(), pz = S.cam.zoom;
+  const pv = camView(), prc = camR(), pz = prc.zx;
   const bossIn = bossInView(pv);
   let anc = null;
   if (!bossIn && S.popups.some((q) => q.boss)) {
-    const dx = (BOSS_POS.x - S.cam.x) * pz, dy = (BOSS_POS.y - S.cam.y) * pz, e = edgePoint(dx || 0.001, dy, 24 + 14 + 56); // 三角(縁から 38)より 56 内側
-    anc = { x: S.cam.x + (e.x - VIEW.w / 2) / pz, y: S.cam.y + (e.y - VIEW.h / 2) / pz };
+    const dx = (BOSS_POS.x - prc.x) * prc.zx, dy = (BOSS_POS.y - prc.y) * prc.zy, e = edgePoint(dx || 0.001, dy, 24 + 14 + 56); // 三角(縁から 38)より 56 内側
+    anc = { x: prc.x + (e.x - VIEW.w / 2) / prc.zx, y: prc.y + (e.y - VIEW.h / 2) / prc.zy };
   }
-  const pTop = (MOBILE.on && MOBILE.portrait ? Math.max(30, (PORTRAIT.topInset + 60) / MOBILE.s) : 30) / pz, pm = 30 / pz; // 縦は上の HUD・番の帯(窓の上から 44 + 58 CSS px)より下
+  const pTop = (MOBILE.on && MOBILE.portrait ? Math.max(30, (PORTRAIT.topInset + 60) / MOBILE.s) : 30) / prc.zy, pm = 30 / pz; // 縦は上の HUD・番の帯(窓の上から 44 + 58 CSS px)より下
   for (const q of S.popups) {
     const k = Math.max(0, (t - q.at) / 0.8);
     let x = q.x, y = q.y - k * 34;
@@ -2773,7 +2840,7 @@ function drawArena() {
     neonText(q.text, x, y, q.color, q.size + 8 * Math.max(0, 1 - k * 5));
   }
   g.globalAlpha = 1;
-  g.restore(); viewScale = vs0; // カメラの外へ
+  g.restore(); viewScale = vs0; TEXT_SY = 1; // カメラの外へ
   if (!deferCues) drawOffscreenCues(t, beat, pulse); // 画面の外の予兆の三角・ボスの印(camera 3・4 章)。スマホの縦は HUD の後に描く
   for (const l of screenTexts) { g.font = `bold ${l.size}px sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = 5; g.strokeStyle = 'rgba(0,0,0,0.8)'; g.strokeText(l.text, l.x, l.y); g.fillStyle = l.color; g.fillText(l.text, l.x, l.y); }
   screenTexts.length = 0;
@@ -2825,7 +2892,7 @@ function bossArtState(look, t, beat, pulse) {
     if (a.def.shape === 'tankshadow') big = Math.max(big, Math.min(1, Math.max(0, 1 - d / a.def.telegraph)));
   }
   return { x: b.x, y: b.y, r: BOSS_R, t, beat, pulse, face: Math.atan2(p.y - b.y, p.x - b.x), look, windup, big, fire: Math.min(1, fire),
-    hit: Math.min(1, Math.max(0, S.boss.shake / 0.15)), enemyTurn: enemyTurnAt(t), calm: calmFx(), heightK: HEIGHT_K, pxScale: artPx() };
+    hit: Math.min(1, Math.max(0, S.boss.shake / 0.15)), enemyTurn: enemyTurnAt(t), calm: calmFx(), heightK: charHK(), pxScale: artPx() };
 }
 // 光(glow)の半径は絵ほど大きくしない(周りの予兆を隠さない、1.1)
 const bossGlowK = () => 1 + (bossK() - 1) * 0.5;
@@ -2867,7 +2934,7 @@ function drawTank(t, pulse) {
   const dt = tankGuardT === null ? 0 : Math.min(0.1, Math.max(0, t - tankGuardT)); tankGuardT = t;
   tankGuard += Math.max(-dt / 0.2, Math.min(dt / 0.2, want - tankGuard));
   tankArt.draw(g, { x: tp.x, y: tp.y, face: faceBoss + Math.PI / 2, t, beat: beatAt(t), pulse, moving: false, atk: 99, atkDir: faceBoss,
-    blink: false, guard: tankGuard, alpha: 1, heightK: HEIGHT_K, pxScale: artPx() });
+    blink: false, guard: tankGuard, alpha: 1, heightK: charHK(), pxScale: artPx() });
 }
 
 // アクセント禁止の間か(ノーツ外の直後 accentLockMs)
@@ -3075,6 +3142,7 @@ function drawPlayer(t, pulse, locked) {
     if (cn) {
       const k = Math.max(0, Math.min(1, 1 - (cn.time - t) / bl));
       g.save(); g.font = `bold ${22 + 6 * k}px sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round';
+      if (TEXT_SY !== 1) scaleAt(p.x, p.y + 44, 1, 1 / TEXT_SY);
       g.lineWidth = 5; g.strokeStyle = 'rgba(0,0,0,0.85)'; g.strokeText('!', p.x, p.y + 44); g.fillStyle = C.ally; g.fillText('!', p.x, p.y + 44); g.restore();
     }
   }
@@ -3085,7 +3153,7 @@ function drawPlayer(t, pulse, locked) {
   glow(g, p.x, p.y, 38, blink ? 'rgba(255,64,96,0.9)' : 'rgba(63,240,255,0.8)', 0.35 + 0.25 * pulse);
   g.save(); scaleAt(p.x, p.y, CONFIG.meScale || 1); // 自キャラの絵だけ大きく(N-13、1.2)。当たり・拍リングは今の大きさ
   playerArt.draw(g, { x: p.x, y: p.y, face: p.face || 0, t, beat: beatAt(t), pulse, moving: !!p.moving, atk: Math.max(0, t - S.allyAtkAt),
-    atkDir: Math.atan2(BOSS_POS.y - p.y, BOSS_POS.x - p.x), blink, guard: 0, alpha: 1, heightK: HEIGHT_K, pxScale: artPx() });
+    atkDir: Math.atan2(BOSS_POS.y - p.y, BOSS_POS.x - p.x), blink, guard: 0, alpha: 1, heightK: charHK() * meStretch(t), pxScale: artPx() });
   g.restore();
   if (hop) g.restore();
   if (locked) {
@@ -3240,10 +3308,12 @@ function drawLabels() {
   for (const l of labels) {
     if (l.hidden) continue;
     g.font = `bold ${l.tele ? minPx(l.size || 22, 14) : l.size || 22}px sans-serif`;
+    g.save(); if (TEXT_SY !== 1) scaleAt(l.x, l.y, 1, 1 / TEXT_SY);
     g.lineWidth = 5; g.strokeStyle = 'rgba(0,0,0,0.8)'; g.strokeText(l.text, l.x, l.y);
     g.fillStyle = l.color || '#fff'; g.fillText(l.text, l.x, l.y);
     // 重なった予兆:あと何個来るかを数字の横の点で
     for (let i = 0; i < (l.dots || 0); i++) { g.fillStyle = '#ffd0a0'; g.beginPath(); g.arc(l.x + 16 + i * 8, l.y + 6, 3, 0, Math.PI * 2); g.fill(); }
+    g.restore();
   }
   labels.length = 0;
 }

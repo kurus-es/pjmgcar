@@ -31,7 +31,7 @@ const TANK_POS = { x: 600, y: 360 }, TANK_R = 18;
 // キャラクターの部品(設計書 7.2 の 1)。1 回だけ作る。高さ Z は画面で Z × HEIGHT_K だけ上に描く(1.2)
 const HEIGHT_K = 1.0;
 // 視点を下げた時のキャラの背(1.4):画面での背 hv = 1 + 2d。縦に sy で縮んで描かれるので部品へは HEIGHT_K × hv / sy を渡す
-const charHK = () => { const d = S?.lowD || 0; return HEIGHT_K * (1 + 2 * d) / (1 - d); };
+const charHK = () => { const d = S && cameraOn() ? S.lowD || 0 : 0; return HEIGHT_K * (1 + 2 * d) / (1 - d); };
 const bossArt = createBoss({ r: BOSS_R }), playerArt = createAlly('player'), tankArt = createAlly('tank');
 let tankGuard = 0, tankGuardT = null; // タンクの構え(0.2 秒で寄せる、7.2 の 4)
 // フィールドの 1 px が画面の何ドットか(7.2 の 7。Node の確かめ道具では getTransform が値を返さないので 1)
@@ -288,10 +288,12 @@ const fitZoom = () => Math.min(VIEW.w / FIELD.w, VIEW.h / FIELD.h); // フィー
 //  視点の下げ(床の縦を sy に縮める。プレイヤーの映る高さは変えない)とカメラの寄せ(ズーム + ボスの方へずらす)を足した物。
 //  座標の変え方はここ 1 か所:{ x, y = 中心, zx = 横の倍率, zy = 縦の倍率, sy = 床の縦の縮み }
 function camR(c = S.cam) {
-  if (!S || c !== S.cam) return { x: c.x, y: c.y, zx: c.zoom, zy: c.zoom, sy: 1 };
+  if (!S || c !== S.cam || !cameraOn()) return { x: c.x, y: c.y, zx: c.zoom, zy: c.zoom, sy: 1 }; // カメラ固定では下げ・寄せを足さない(1.4。レビュー 1)
   const d = S.lowD || 0, sy = 1 - d, pu = S.punchNow || { z: 0, ox: 0, oy: 0 };
   const z = c.zoom * (1 + 0.27 * d) * (1 + pu.z), py = S.player.y;
-  return { x: c.x + pu.ox, y: py - (py - c.y) / sy + pu.oy, zx: z, zy: z * sy, sy };
+  // 寄せでプレイヤーが窓の下から 40 px より下へ行かないように、ずらしを抑える(寄せの前より下へは押さない。レビュー 4)
+  const y0 = py - (py - c.y) / sy, zy = z * sy, yMin = Math.min(y0, py - (VIEW.h / 2 - 40) / zy);
+  return { x: c.x + pu.ox, y: Math.max(yMin, y0 + pu.oy), zx: z, zy, sy };
 }
 const camSy = () => (S ? 1 - (S.lowD || 0) : 1); // 画面の縦の倍率(床の縦の縮み)
 // フィールドの座標 → 窓の座標(ARENA の左上が 0)
@@ -325,7 +327,7 @@ function ringGapPx(c = S.cam, py = S.player.y) { const r = camR(c); return (VIEW
 function shadowCenter(a) { const ang = Math.atan2(TANK_POS.y - BOSS_POS.y, TANK_POS.x - BOSS_POS.x), L = a.def.length / 2; return { x: TANK_POS.x + Math.cos(ang) * L, y: TANK_POS.y + Math.sin(ang) * L }; }
 function updateCamera(dt, t) {
   const c = S.cam, p = S.player, mob = MOBILE.on;
-  if (!cameraOn()) { c.zoom = fitZoom(); c.x = FIELD.w / 2; c.y = FIELD.h / 2; return; }
+  if (!cameraOn()) { c.zoom = fitZoom(); c.x = FIELD.w / 2; c.y = FIELD.h / 2; S.lowD = 0; S.punch = null; S.punchNow = null; return; } // 途中で固定に替えた時も下げ・寄せを残さない(レビュー 1)
   const live = S.attacks.filter((a) => !a.done && t >= a.teleTime && a.geo);
   const shadow = live.find((a) => a.def.shape === 'tankshadow');
   const big = !shadow && live.find((a) => bigSafePoint(a)); // 大移動の予兆の間も大技と同じに(camera 2 章、D160)
@@ -379,7 +381,6 @@ function updateCamera(dt, t) {
     camCapStep(c, ox, oy, dt, t);
   }
   c.prevPy = p.y;
-  c.fit = fit;
   updateCamFx(dt, t, live.length > 0 && !!(shadow || big));
 }
 function frozen0(t) { return inCharge(t) || phase === 'countdown'; }
@@ -426,8 +427,10 @@ function camPunch(kind) {
 // ---------- 版 0.0.4 の演出(V004-design 3 章)----------
 const juiceOn = () => CONFIG.juice !== false;
 // ① フィールドの絵だけ ms 止める(D224 の仕組み。止めている間に重なったら長い方)
-function holdField(ms) {
-  if (!juiceOn() || !(ms > 0)) return;
+function holdField(ms) { if (juiceOn()) holdFieldRaw(ms); }
+// 止めの本体(juice に関係なく。区域の押し D224 もここを通し、長い止めの途中で縮めない。レビュー 2)
+function holdFieldRaw(ms) {
+  if (!(ms > 0)) return;
   const until = S.t + ms / 1000;
   if (S.t < (S.fieldHoldUntil ?? -Infinity)) { S.fieldHoldUntil = Math.max(S.fieldHoldUntil, until); return; }
   S.fieldHoldT = S.t; S.fieldHoldUntil = until;
@@ -515,7 +518,7 @@ function breakFxTick() {
 function breakKickOffset() {
   const K = S.breakFx?.kick; if (!K) return [0, 0];
   const e = S.t - K.at; if (e > 0.4) return [0, 0];
-  const a = K.amp * Math.exp(-e / 0.1) * Math.cos(2 * Math.PI * e / 0.14);
+  const a = K.amp * Math.min(1, e / 0.033) * Math.exp(-e / 0.1) * Math.cos(2 * Math.PI * e / 0.14); // 立ち上がりを 2 フレームで(1 フレームの動きを抑える。レビュー 3)
   const dx = BOSS_POS.x - S.player.x, dy = BOSS_POS.y - S.player.y, dl = Math.hypot(dx, dy) || 1;
   return [dx / dl * a, dy / dl * a];
 }
@@ -1313,13 +1316,13 @@ function judgeAttack(t) {
       else {
         acc.note.used = true; acc.note.usedAt = t;
         const grade = gradeOf(acc.d); // ±50ms 以内なので PERFECT か GREAT
-        S.n++; bumpCombo(); S.groove++; addMp(CONFIG.mpPerAccent);
+        const mp0 = S.mp; S.n++; bumpCombo(); S.groove++; addMp(CONFIG.mpPerAccent);
         S.stats.accents++; if (!zone) { S.stats.grades[grade]++; S.stats.devs.push(acc.d); } // 連打区域の中は精度に入れない(D212)
         gainStock('hit'); // 右ノーツ +1(区域の中で増えた分は次の区域へ、D217)
         const dmg = dealDamage(CONFIG.baseDamage * CONFIG.gradeCoef[grade] * noteMult() * sec * zk * zoneMul, C.gold);
         if (zone) { S.stats.stock.zoneDmg += dmg; zoneSpend(dmg); }
         afterHit();
-        return { kind: 'accent', grade, d: acc.d, dmg, zoneK: zs ? zoneK : 0 };
+        return { kind: 'accent', grade, d: acc.d, dmg, zoneK: zs ? zoneK : 0, mpUp: S.mp > mp0 };
       }
     }
     else if (CONFIG.accentGoodMiss && inWin(acc.d)) {
@@ -1551,7 +1554,7 @@ function zoneHitFx(k, dmg) {
   const pp = S.popups[S.popups.length - 1]; if (pp && dmg) { pp.size = 30 + Math.min(14, k); pp.x = BOSS_POS.x - 40 + ((hits * 23) % 80); pp.y = BOSS_POS.y - 50 - (hits % 5) * 16; } // 数字を少しずつずらして重ねる(D224)
   S.zoneKick = Math.min(10, (S.zoneKick || 0) + 5); S.boss.shake = 0.3; // 揺れ +5(D224。1 フレーム 2 % の上限は zoneShakeOffset で守る)
   // ヒットストップ 40 ms(フィールドだけ。レーン・判定・曲の時刻は止めない)・ボスの白い光とのけぞり・数え上げの弾み・的の弾み・振動・音
-  S.fieldHoldT = S.t; S.fieldHoldUntil = S.t + CONFIG.zoneHitStopMs / 1000;
+  holdFieldRaw(CONFIG.zoneHitStopMs);
   S.rushHitAt = S.t; S.rushBumpAt = S.t; bossSquash(0.05, 0, 3); // 弾かれは今の 6 px(D224)のまま
   if (input.source === 'touch') input.vibrate(12);
   audio?.sfx('hit', null, rushPitch(hits));
@@ -1593,7 +1596,7 @@ function showAttack(r, t) {
   if (r.zoneK > 0) { zoneHitFx(r.zoneK, r.dmg); const z = zoneAt(t); if (z) { const X = Math.max(1, Math.round((z.endBeat - z.startBeat) * 2)); for (let i = 0; i < X; i++) { const tt = chart.tempo.beatToTime(z.startBeat + i / 2); if (Math.abs(tt - t) < 0.1 && !(S.rushDots ??= new Map()).has(tt)) { S.rushDots.set(tt, S.t); break; } } } }
   // レーンの的に押したずれの縦線を残す(ui 4)。ノーツ外は一番近い刻みノートとのずれ
   { const d = Number.isFinite(r.d) ? r.d : nearestTap(t)?.d; if (Number.isFinite(d) && Math.abs(d) < 0.3) (S.ticks ??= []).push({ at: S.t, d, side: sideNear(t - d) }); }
-  if (r.kind === 'accent') { setJudge(`ACCENT ${r.grade}`, C.gold, 17, 1, fastSlow(r.grade, r.d)); S.foot = null; S.accentFlashAt = S.t; audio?.sfx('bonus'); fxHit('bonus', r.grade); if (!r.zoneK) bossSquash(0.05, 3, 2); suckToMp(); }
+  if (r.kind === 'accent') { setJudge(`ACCENT ${r.grade}`, C.gold, 17, 1, fastSlow(r.grade, r.d)); S.foot = null; S.accentFlashAt = S.t; audio?.sfx('bonus'); fxHit('bonus', r.grade); if (!r.zoneK) bossSquash(0.05, 3, 2); if (r.mpUp) suckToMp(); } // 吸い込みは MP が増えた時だけ(3.3。レビュー 8)
   else if (r.kind === 'beat') { setFoot(r.grade, GRADE_COL[r.grade], r.d); audio?.sfx('hit'); fxHit(r.quarter ? 'quarter' : 'eighth', r.grade); if (!r.zoneK && r.grade !== 'GOOD') bossSquash(0.03); if (r.counter && r.counter !== 'pending') showCounter(r.counter); }
   else if (r.kind === 'stock') { if (!JUDGE_MIN) S.foot = { text: r.zone ? `×${S.stock}` : 'STOCK', color: C.gold, at: S.t, fs: '' }; audio?.sfx('hit'); fxHit('eighth', 'GOOD'); if (!r.zoneK) bossSquash(0.05, 3, 2); }
   else if (r.kind === 'zoneEmpty' || r.kind === 'zoneTail') { /* 区域の中でストック 0(D208)・区域の名残(D250):何もしない */ }

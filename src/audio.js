@@ -120,6 +120,7 @@ export class AudioEngine {
   sfx(kind, when = null, freq = null) {
     const ctx = this.ctx, t = Math.max(when ?? ctx.currentTime, ctx.currentTime);
     if (kind === 'impact' || kind === 'impactBig') return this.tom(t, freq ?? 110, kind === 'impactBig');
+    if (kind === 'break') return this.breakSfx(t);
     const o = ctx.createOscillator(), g = ctx.createGain();
     const p = { hit: [880, 0.08, 0.15], bonus: [1320, 0.12, 0.18], miss: [180, 0.1, 0.12], hurt: [90, 0.25, 0.4], ability: [660, 0.35, 0.3], abilityNormal: [520, 0.2, 0.22], charge: [440, 0.05, 0.05], click: [1760, 0.04, 0.2], clickLast: [2640, 0.06, 0.25] }[kind] || [440, 0.1, 0.1];
     o.type = kind === 'hurt' ? 'sawtooth' : 'square';
@@ -129,6 +130,21 @@ export class AudioEngine {
     g.gain.exponentialRampToValueAtTime(0.0001, t + p[1]);
     o.connect(g).connect(this.master);
     o.start(t); o.stop(t + p[1] + 0.02);
+  }
+
+  // 撃破専用の音(V004-design 3.6):低い「ドン」(正弦波 55 → 35 Hz、0.4 秒)+ 砕ける雑音(0.25 秒)。大きさはアクセントの音と同じくらい
+  breakSfx(t) {
+    const ctx = this.ctx;
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = 'sine'; o.frequency.setValueAtTime(55, t); o.frequency.exponentialRampToValueAtTime(35, t + 0.4);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.5, t + 0.005); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.4);
+    o.connect(g).connect(this.master); o.start(t); o.stop(t + 0.42);
+    const len = Math.floor(ctx.sampleRate * 0.25), buf = ctx.createBuffer(1, len, ctx.sampleRate), d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+    const n = ctx.createBufferSource(), ng = ctx.createGain(), f = ctx.createBiquadFilter();
+    n.buffer = buf; f.type = 'highpass'; f.frequency.value = 900;
+    ng.gain.setValueAtTime(0.12, t); ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.25);
+    n.connect(f).connect(ng).connect(this.master); n.start(t); n.stop(t + 0.26);
   }
 
   // 着弾音:音程のある短いタム(曲の打楽器の 1 つとして鳴らす)。big = 大技(低く長い)

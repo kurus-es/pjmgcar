@@ -485,6 +485,68 @@ function drawSuck() {
   g.restore();
   S.suck = L.filter((q) => !q.done);
 }
+// ---------- N-17 撃破の流れ(V004-design 3.5):白く止まる → ふくらんで砕ける → 崩れて沈む(約 1.2 秒)----------
+// τ は倒した瞬間からのフィールドの時刻(止めの間は進まない)。曲・予兆・ノーツ・味方は実時間のまま
+function startBreakFx() {
+  holdField(teleActive() ? CONFIG.hitStopMs.breakTele : CONFIG.hitStopMs.break);
+  S.breakFx = { at: S.t, burst: false, dust: false };
+  audio?.sfx('break'); // 撃破専用の音(3.6)
+  if (input.source === 'touch') input.vibrate(70);
+  camPunch('break');
+}
+const breakTau = () => (S.breakFx ? fieldT() - S.breakFx.at : Infinity);
+// 粒・輪・揺れを τ に合わせて出す(毎フレーム、描く前)
+function breakFxTick() {
+  const B = S.breakFx; if (!B) return;
+  const tau = breakTau(), b = BOSS_POS, calm = calmFx(), tele = teleActive();
+  if (!B.burst && tau >= 0.1) {
+    B.burst = true;
+    fx.ring(b.x, b.y, '#ffffff', 30, 420 * bossGlowK(), 0.7, 12); fx.ring(b.x, b.y, C.gold, 20, 330 * bossGlowK(), 0.6, 9);
+    fx.burst(b.x, b.y, '#ffffff', 20, 600, 12, 0.7); fx.burst(b.x, b.y, C.gold, 20, 520, 10, 0.7);
+    B.kick = { at: S.t, amp: (calm ? 6 : 18) * (tele ? 0.5 : 1) }; // 向き付きの揺れ(プレイヤーと逆)。予兆の間は半分
+  }
+  if (!B.dust && tau >= 0.3) {
+    B.dust = true;
+    for (let i = 0; i < 8 && fx.parts.length < 500; i++) { const sgn = i % 2 ? 1 : -1, v = 90 + 70 * Math.random(); fx.parts.push({ x: b.x + sgn * 10, y: b.y + 6, vx: sgn * v, vy: -10 * Math.random(), life: 0.6, max: 0.6, size: 7, color: '#8a8698', drag: 0.94 }); }
+  }
+  if (tau > 1.3 && (!B.kick || S.t - B.kick.at > 0.4)) S.breakFx = null;
+}
+// 向き付きの揺れの今のずれ(フィールドの窓の px)
+function breakKickOffset() {
+  const K = S.breakFx?.kick; if (!K) return [0, 0];
+  const e = S.t - K.at; if (e > 0.4) return [0, 0];
+  const a = K.amp * Math.exp(-e / 0.1) * Math.cos(2 * Math.PI * e / 0.14);
+  const dx = BOSS_POS.x - S.player.x, dy = BOSS_POS.y - S.player.y, dl = Math.hypot(dx, dy) || 1;
+  return [dx / dl * a, dy / dl * a];
+}
+// 倒れた直後のボスの絵(τ < 0.9 の間。返り値 false なら今の倒れた姿で描く)
+function drawBossBreaking(t, beat, pulse) {
+  const tau = breakTau(); if (!(tau < 0.9)) return false;
+  const b = BOSS_POS, calm = calmFx();
+  const dx = b.x - S.player.x, dy = b.y - S.player.y, dl = Math.hypot(dx, dy) || 1, sgn = dx >= 0 ? 1 : -1;
+  const knock = calm ? 7 : 14, tilt = (calm ? 5 : 10) * Math.PI / 180;
+  // 0〜0.1 動かない・0.1〜0.3 ふくらむ・0.3〜0.9 戻りながら崩れる
+  const up = tau < 0.1 ? 0 : tau < 0.3 ? (tau - 0.1) / 0.2 : 1, upE = 1 - (1 - up) * (1 - up);
+  const e0 = tau < 0.3 ? 0 : (tau - 0.3) / 0.6, e = e0 * e0 * (3 - 2 * e0); // 入れ替え(smoothstep)
+  const k = upE * (1 - e); // ふくらみ・弾かれ・傾きの強さ
+  const sq = tau >= 0.3 ? 0.12 * Math.sin(Math.PI * e0) : 0; // 横につぶれる
+  g.save();
+  g.translate(dx / dl * knock * k, dy / dl * knock * k);
+  g.translate(b.x, b.y); g.rotate(sgn * tilt * k); g.scale((1 + 0.15 * k) * (1 + sq), (1 + 0.15 * k) * (1 - sq)); g.translate(-b.x, -b.y);
+  const a0 = g.globalAlpha;
+  g.globalAlpha = a0 * (1 - e);
+  g.save(); scaleAt(b.x, b.y, bossK()); bossArt.draw(g, { ...bossArtState('alive', t, beat, pulse), hit: 1 - e }); g.restore();
+  if (e > 0) { g.globalAlpha = a0 * e; drawBossBroken(breakLook(), t, beat, pulse); }
+  g.globalAlpha = a0;
+  g.restore();
+  return true;
+}
+// 見せ場の暗い枠(0〜0.9 秒、0.9〜1.2 秒で消える)。フィールドの後・画面の外の三角の前
+function drawBreakFrame() {
+  const tau = breakTau(); if (!(tau >= 0 && tau < 1.2)) return;
+  const a = tau < 0.9 ? 1 : (1.2 - tau) / 0.3;
+  g.save(); g.globalAlpha = a; g.strokeStyle = 'rgba(0,0,0,0.55)'; g.lineWidth = 28; g.strokeRect(14, 14, VIEW.w - 28, VIEW.h - 28); g.restore();
+}
 // カメラの中心の 1 フレームの動きの上限:窓の幅の 1.9 %(1/60 秒あたり。どの場合も。予兆の始まりに安全な所へ寄る時も、D185)
 const CAM_STEP_MAX = 0.019;
 function camCapStep(c, ox, oy, dt, t) {
@@ -1772,7 +1834,7 @@ function update(perfNow) {
 
   // 勝敗(同じフレームでボス HP 0 と HP 0 が起きたら勝ち)
   // ボス HP 0 では結果画面へ行かず、BREAK! を出して曲の最後まで続ける(D174)。同じフレームの HP 0 は撃破を先に(撃破後は HP が減らない)
-  if (S.broken && !S.breakShown) { S.breakShown = true; fx.shake(10); audio?.sfx('bonus'); if (S.failed && !frameFailedBefore) S.failed = null; }
+  if (S.broken && !S.breakShown) { S.breakShown = true; if (juiceOn()) startBreakFx(); else { fx.shake(10); audio?.sfx('bonus'); } if (S.failed && !frameFailedBefore) S.failed = null; }
   if (t > S.songEnd) endGame(S.broken ? 'win' : 'lose', S.broken ? 'ボス撃破!' : S.failed ? '戦闘不能(HP 0)' : '時間切れ(曲が終わった)');
 }
 // 被弾。無敵中は何も起きない。被弾したら true
@@ -2818,9 +2880,11 @@ function drawParty() {
 function drawArena() {
   const t = S.t < (S.fieldHoldUntil ?? -Infinity) ? S.fieldHoldT : S.t, beat = beatAt(t), pulse = beatPulse(t); // ヒットストップの間はフィールドの時刻を止める(D224)
   const sec = inSection(t), chg = inCharge(t);
+  breakFxTick();
   const [sx, sy] = fx.shakeOffset(), [zx, zy] = zoneShakeOffset(t, Math.max(0, t - (S.zoneShakeT ?? t))); S.zoneShakeT = t; // 区域の揺れ(D218)
+  const [kx, ky] = breakKickOffset(); // 撃破の向き付きの揺れ(3.5)
   g.save();
-  g.translate(ARENA.x + sx + zx, ARENA.y + sy + zy);
+  g.translate(ARENA.x + sx + zx + kx, ARENA.y + sy + zy + ky);
   g.beginPath(); g.rect(0, 0, VIEW.w, VIEW.h); g.clip();
   g.fillStyle = '#03040a'; g.fillRect(0, 0, VIEW.w, VIEW.h);
 
@@ -2914,6 +2978,7 @@ function drawArena() {
   }
   g.globalAlpha = 1;
   g.restore(); viewScale = vs0; TEXT_SY = 1; // カメラの外へ
+  drawBreakFrame();
   if (!deferCues) drawOffscreenCues(t, beat, pulse); // 画面の外の予兆の三角・ボスの印(camera 3・4 章)。スマホの縦は HUD の後に描く
   for (const l of screenTexts) { g.font = `bold ${l.size}px sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = 5; g.strokeStyle = 'rgba(0,0,0,0.8)'; g.strokeText(l.text, l.x, l.y); g.fillStyle = l.color; g.fillText(l.text, l.x, l.y); }
   screenTexts.length = 0;
@@ -2989,7 +3054,7 @@ function drawBossBroken(look, t, beat, pulse) {
 }
 function drawBoss(t, beat, pulse) {
   g.save(); if (bossUnderTele(t)) g.globalAlpha *= 0.7;
-  if (S.broken) drawBossBroken(breakLook(), t, beat, pulse);
+  if (S.broken) { if (!drawBossBreaking(t, beat, pulse)) drawBossBroken(breakLook(), t, beat, pulse); }
   else {
     const b = BOSS_POS;
     glow(g, b.x, b.y, BOSS_R * 3.2 * bossGlowK(), 'rgba(255,61,242,0.7)', 0.35 + 0.35 * pulse);

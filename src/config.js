@@ -61,6 +61,9 @@ export const CONFIG = {
   stockNoteBonus: 1.5, // 連打区域の中でノーツに合わせた時の倍率
   stockOffCoef: 0.5, // 区域の外のストックの攻撃 = 基礎 × これ × 倍率 × 区間(D213 で 0.3、D219 で 0.5 に戻した)
   zoneScale: 0.35,
+  // 版 0.0.4 の大きさ(V004-design 1 章)。絵だけ大きくする(当たり・BOSS_R・playerRadius は変えない)
+  bossScale: 1.6, // ボスの絵の倍率(?boss=1.0〜2.2、N-12)
+  meScale: 1.4, // 自キャラの絵の倍率(?me=1.0〜2.0、N-13)
   zoneGraceMs: 300, // 区域の名残(D250、N-11):連打区域の始まりの前と終わりの後この ms の押しは、敵の番でも罰(D238)を当てず何もしない。0 で切れる(?zonegrace=0〜600)
   zoneHitStopMs: 40, // 区域の押しのヒットストップ(フィールドの演出だけ、D224、仮) // 区域の攻撃力 = 1 発 × 使った数 × これ(D220)
   counterRed: 4, // 押して当たらなかった(大成功、COUNTER!)
@@ -211,6 +214,8 @@ export function applyUrlParams() {
 export const urlNum = (q, name, def, lo, hi) => { const v = q.get(name); if (v === null || v.trim() === '') return def; const n = Number(v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : def; };
 export function applyV004Params(q) {
   CONFIG.zoneGraceMs = urlNum(q, 'zonegrace', CONFIG.zoneGraceMs, 0, 600);
+  CONFIG.bossScale = urlNum(q, 'boss', CONFIG.bossScale, 1, 2.2);
+  CONFIG.meScale = urlNum(q, 'me', CONFIG.meScale, 1, 2);
 }
 
 // 手動オフセットは入力の種類ごと(input.md 2 章)。CONFIG.offsetMs は今使っている種類の値(useOffsetOf で切り替える)

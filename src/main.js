@@ -19,6 +19,14 @@ const LANE = { x: 180, y: 592, w: 800, h: 90 };
 // フィールドは 1200×750(camera 1 章、D153)。画面に映るのは ARENA(800×500)ぶんで、カメラが追う
 const FIELD = { w: 1200, h: 1250 }; // 横 1.5 倍・縦 2.5 倍(D156)
 const BOSS_POS = { x: 600, y: 160 }, BOSS_R = 40;
+// ボスの絵の大きさ(N-12、V004-design 1.1):絵だけ CONFIG.bossScale 倍。「画面の中か」の判定は絵の大きさの BOSS_R × 1.4 × k で見る
+const bossK = () => CONFIG.bossScale || 1;
+const bossBR = () => BOSS_R * 1.4 * bossK();
+const bossInView = (v) => { const br = bossBR(); return BOSS_POS.x - br >= v.x0 && BOSS_POS.x + br <= v.x1 && BOSS_POS.y - br >= v.y0 && BOSS_POS.y + br <= v.y1; };
+// ボスの絵のだいたいの範囲(フィールドの座標。上は足元 − 1.6 × R × k)
+const bossArtBox = () => { const k = bossK(), b = BOSS_POS; return { x0: b.x - BOSS_R * k, x1: b.x + BOSS_R * k, y0: b.y - 1.6 * BOSS_R * k, y1: b.y + 0.9 * BOSS_R * k }; };
+// 点 (x, y) を中心に k 倍する(絵だけを大きくする時)
+function scaleAt(x, y, kx, ky = kx) { g.translate(x, y); g.scale(kx, ky); g.translate(-x, -y); }
 const TANK_POS = { x: 600, y: 360 }, TANK_R = 18;
 // キャラクターの部品(設計書 7.2 の 1)。1 回だけ作る。高さ Z は画面で Z × HEIGHT_K だけ上に描く(1.2)
 const HEIGHT_K = 1.0;
@@ -432,11 +440,11 @@ function drawOffscreenCues(t, beat, pulse) {
     g.font = `bold ${minPx(16, 14)}px sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = 4; g.strokeStyle = 'rgba(0,0,0,0.8)'; g.strokeText(String(remain), nx, ny); g.fillStyle = '#ffd0a0'; g.fillText(String(remain), nx, ny);
   }
   // ボスの印:全部画面の中なら頭の上に小さく半透明の ▼、外なら縁に大きな ▲(0.2 秒で滑らかに切り替え)
-  const br = BOSS_R * 1.4, inside = BOSS_POS.x - br >= view.x0 && BOSS_POS.x + br <= view.x1 && BOSS_POS.y - br >= view.y0 && BOSS_POS.y + br <= view.y1;
+  const inside = bossInView(view);
   const target = inside ? 0 : 1, last = c.bossAt ?? performance.now() / 1000, now = performance.now() / 1000;
   c.bossK += (target - c.bossK) * Math.min(1, (now - last) / 0.2 * 2.5); c.bossAt = now;
   const k = Math.max(0, Math.min(1, c.bossK)), bs = toScr(BOSS_POS.x, BOSS_POS.y);
-  const head = { x: bs.x, y: bs.y - (BOSS_R + 36) * c.zoom }, dx = bs.x - VIEW.w / 2, dy = bs.y - VIEW.h / 2, edge = edgePoint(dx || 0.001, dy, 24 + 14);
+  const head = { x: bs.x, y: bs.y - (BOSS_R * bossK() + 36) * c.zoom }, dx = bs.x - VIEW.w / 2, dy = bs.y - VIEW.h / 2, edge = edgePoint(dx || 0.001, dy, 24 + 14);
   const x = head.x + (edge.x - head.x) * k, y = head.y + (edge.y - head.y) * k;
   const angIn = Math.PI / 2, angOut = Math.atan2(dy, dx), ang = angIn + Math.atan2(Math.sin(angOut - angIn), Math.cos(angOut - angIn)) * k;
   const size = minPx(18 + 10 * k, 18 + 10 * k) * (1 + 0.08 * pulse * k);
@@ -1901,7 +1909,7 @@ function runNovice(opts = {}) {
       // カメラ(ボットは全部見えている前提。予兆が画面か縁の三角に出たかを数える、camera 6 章)
       updateCamera(dt, t);
       if (t >= 0) {
-        steps++; const v = camView(), br = BOSS_R * 1.4, out = !(BOSS_POS.x - br >= v.x0 && BOSS_POS.x + br <= v.x1 && BOSS_POS.y - br >= v.y0 && BOSS_POS.y + br <= v.y1);
+        steps++; const v = camView(), out = !bossInView(v);
         if (out) bossOut++;
         // ふだん = 大技・大移動の予兆の間を除いた時間(portrait 6 章)
         const bigNow = S.attacks.some((a) => a.geo && !a.done && t >= a.teleTime && (a.def.shape === 'tankshadow' || bigSafePoint(a)));
@@ -2325,7 +2333,7 @@ function drawPortrait(now) {
   g.save(); place(ARENA.x, ARENA.y, F.x, F.y, M.s); drawArena(); g.restore();
   deferCues = false;
   // 上の縁の三角・▲ が HUD と重なる時は HUD を 0.35 まで薄くする(portrait 4 章):HUD を描く前の窓を写して、HUD の上に 0.65 で重ねる
-  const H0 = P.hud, dim = M.topCue;
+  const H0 = P.hud, dim = M.topCue || M.bossTop;
   if (dim) {
     const w = Math.round(H0.w * d), h = Math.round(H0.h * d);
     if (!hudSnap) hudSnap = document.createElement('canvas');
@@ -2340,11 +2348,13 @@ function drawPortrait(now) {
   S.comboPop = cp; S.bonusShown = bs;
   drawPartyMini(P);
   if (S.failed && phase !== 'result') { g.save(); place(ARENA.x, 4, P.top.x, P.top.y, P.top.k); drawFailed(); g.restore(); }
-  if (dim && hudSnap) { g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 0.65; g.drawImage(hudSnap, Math.round(H0.x * d), Math.round(H0.y * d)); g.restore(); }
+  if (dim && hudSnap) { g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = M.topCue ? 0.65 : 0.5; /* 三角・▲ と重なれば HUD 0.35、ボスの絵と重なれば 0.5(V004-design 1.1) */ g.drawImage(hudSnap, Math.round(H0.x * d), Math.round(H0.y * d)); g.restore(); }
   // 画面の外の三角・▲(窓の縁。HUD の前)
   g.save(); place(ARENA.x, ARENA.y, F.x, F.y, M.s); g.translate(ARENA.x, ARENA.y); g.beginPath(); g.rect(0, 0, VIEW.w, VIEW.h); g.clip();
   drawOffscreenCues(S.t, beatAt(S.t), beatPulse(S.t));
   g.restore(); viewScale = 1;
+  { const bb = bossArtBox(), c = S.cam, sy = (y) => F.y + (VIEW.h / 2 + (y - c.y) * c.zoom) * M.s, sx = (x) => F.x + (VIEW.w / 2 + (x - c.x) * c.zoom) * M.s; const x0 = sx(bb.x0), x1 = sx(bb.x1), y0 = sy(bb.y0), y1 = sy(bb.y1);
+    M.bossTop = x1 > F.x && x0 < F.x + F.w && y1 > F.y && y0 < F.y + PORTRAIT.topInset + 20; } // ボスの絵が上の HUD に重なるか
   M.topCue = cueAll.some((q) => { const cx = F.x + q.x * M.s, cy = F.y + q.y * M.s; return cy < F.y + PORTRAIT.topInset + 20 || (cx < P.mult.x + 170 * P.mult.k && cy < H0.y + H0.h); });
   // HP・MP の帯
   drawHpMpBand(P.hp);
@@ -2728,7 +2738,7 @@ function drawArena() {
     const lk = Math.max(0, 1 - (S.t - (S.rushHitAt ?? -9)) / 0.12);
     if (lk > 0) { const dx = BOSS_POS.x - S.player.x, dy = BOSS_POS.y - S.player.y, dl = Math.hypot(dx, dy) || 1, amt = 6 * lk * (calmFx() ? 0.5 : 1); g.translate(dx / dl * amt, dy / dl * amt); }
     drawBoss(t, beat, pulse);
-    if (lk > 0) glow(g, BOSS_POS.x, BOSS_POS.y, BOSS_R * 2.6, 'rgba(255,255,255,0.95)', 0.8 * lk);
+    if (lk > 0) glow(g, BOSS_POS.x, BOSS_POS.y, BOSS_R * 2.6 * bossGlowK(), 'rgba(255,255,255,0.95)', 0.8 * lk);
     g.restore(); }
   drawTank(t, pulse);
   fx.drawWorld(g);
@@ -2746,8 +2756,8 @@ function drawArena() {
   // ダメージの数字
   // いつも見える範囲の中に出す。ボスが外の時は、ボスの向きの端(ピンクの三角の内側の横)に寄せる(D247)
   S.popups = S.popups.filter((q) => t - q.at < 0.8);
-  const pv = camView(), pz = S.cam.zoom, pbr = BOSS_R * 1.4;
-  const bossIn = BOSS_POS.x - pbr >= pv.x0 && BOSS_POS.x + pbr <= pv.x1 && BOSS_POS.y - pbr >= pv.y0 && BOSS_POS.y + pbr <= pv.y1;
+  const pv = camView(), pz = S.cam.zoom;
+  const bossIn = bossInView(pv);
   let anc = null;
   if (!bossIn && S.popups.some((q) => q.boss)) {
     const dx = (BOSS_POS.x - S.cam.x) * pz, dy = (BOSS_POS.y - S.cam.y) * pz, e = edgePoint(dx || 0.001, dy, 24 + 14 + 56); // 三角(縁から 38)より 56 内側
@@ -2817,17 +2827,35 @@ function bossArtState(look, t, beat, pulse) {
   return { x: b.x, y: b.y, r: BOSS_R, t, beat, pulse, face: Math.atan2(p.y - b.y, p.x - b.x), look, windup, big, fire: Math.min(1, fire),
     hit: Math.min(1, Math.max(0, S.boss.shake / 0.15)), enemyTurn: enemyTurnAt(t), calm: calmFx(), heightK: HEIGHT_K, pxScale: artPx() };
 }
-function drawBossBroken(look, t, beat, pulse) {
+// 光(glow)の半径は絵ほど大きくしない(周りの予兆を隠さない、1.1)
+const bossGlowK = () => 1 + (bossK() - 1) * 0.5;
+// 予兆の形の範囲がボスの絵と重なる間は、ボスを 0.7 で描く(数字と縁を隠さない、1.1)。全体を覆う大技・安全地帯は除く
+function bossUnderTele(t) {
+  const bb = bossArtBox();
+  return S.attacks.some((a) => a.geo && !a.done && t >= a.teleTime && a.def.shape !== 'tankshadow' && a.def.shape !== 'safezone' && boxHit(shapeBox(a), bb));
+}
+// ボスの絵(足元を中心に k 倍)。art(look) で部品を描く
+function drawBossArt(look, t, beat, pulse) {
   const b = BOSS_POS;
-  if (look === 'rage') glow(g, b.x, b.y, BOSS_R * 3.8, 'rgba(255,0,170,0.85)', 0.5 + 0.5 * pulse);
-  else if (look === 'broken') glow(g, b.x, b.y, BOSS_R * 2.6, 'rgba(120,100,150,0.6)', 0.15 + 0.15 * pulse);
+  g.save(); scaleAt(b.x, b.y, bossK());
   bossArt.draw(g, bossArtState(look, t, beat, pulse));
+  g.restore();
+}
+function drawBossBroken(look, t, beat, pulse) {
+  const b = BOSS_POS, gk = bossGlowK();
+  if (look === 'rage') glow(g, b.x, b.y, BOSS_R * 3.8 * gk, 'rgba(255,0,170,0.85)', 0.5 + 0.5 * pulse);
+  else if (look === 'broken') glow(g, b.x, b.y, BOSS_R * 2.6 * gk, 'rgba(120,100,150,0.6)', 0.15 + 0.15 * pulse);
+  drawBossArt(look, t, beat, pulse);
 }
 function drawBoss(t, beat, pulse) {
-  if (S.broken) { drawBossBroken(breakLook(), t, beat, pulse); return; }
-  const b = BOSS_POS;
-  glow(g, b.x, b.y, BOSS_R * 3.2, 'rgba(255,61,242,0.7)', 0.35 + 0.35 * pulse);
-  bossArt.draw(g, bossArtState('alive', t, beat, pulse));
+  g.save(); if (bossUnderTele(t)) g.globalAlpha *= 0.7;
+  if (S.broken) drawBossBroken(breakLook(), t, beat, pulse);
+  else {
+    const b = BOSS_POS;
+    glow(g, b.x, b.y, BOSS_R * 3.2 * bossGlowK(), 'rgba(255,61,242,0.7)', 0.35 + 0.35 * pulse);
+    drawBossArt('alive', t, beat, pulse);
+  }
+  g.restore();
 }
 
 function drawTank(t, pulse) {
@@ -3055,8 +3083,10 @@ function drawPlayer(t, pulse, locked) {
   const hop = cueMode() === 'd' ? cueHop(t) : 0; // D 弾むキャラ:絵だけ上下(当たりの位置は動かさない)
   if (hop) g.save(), g.translate(0, -hop);
   glow(g, p.x, p.y, 38, blink ? 'rgba(255,64,96,0.9)' : 'rgba(63,240,255,0.8)', 0.35 + 0.25 * pulse);
+  g.save(); scaleAt(p.x, p.y, CONFIG.meScale || 1); // 自キャラの絵だけ大きく(N-13、1.2)。当たり・拍リングは今の大きさ
   playerArt.draw(g, { x: p.x, y: p.y, face: p.face || 0, t, beat: beatAt(t), pulse, moving: !!p.moving, atk: Math.max(0, t - S.allyAtkAt),
     atkDir: Math.atan2(BOSS_POS.y - p.y, BOSS_POS.x - p.x), blink, guard: 0, alpha: 1, heightK: HEIGHT_K, pxScale: artPx() });
+  g.restore();
   if (hop) g.restore();
   if (locked) {
     g.save(); g.translate(p.x, p.y); g.rotate(t * 2);

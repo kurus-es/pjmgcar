@@ -70,6 +70,8 @@ export const CONFIG = {
   bossFit: 0.86, // 横向きで予兆の無い間、ボスを入れるためにプレイヤーを下げて映してよい一番下の高さ(窓の上からの割合。ふだんは 0.70、D182)。null で切れる(?bossfit=off、N-6)
   // ※ 設計書 1.3 の 0.58 は向きが逆(58 % に上げると上に映る所が狭まりボスが入らない)ので、ねらいに合わせて 0.86(縦と同じ)にした(V004-7 の報告)
   punch: 1, // カメラの寄せの倍率(?punch=0〜2。0 で切れる)
+  juice: true, // 版 0.0.4 の演出(V004-design 3 章:止め・つぶれ・吸い込み・寄せ・撃破の流れ・撃破の音)。?juice=off で 0.0.3 と同じ見せ方(比べる用)
+  hitStopMs: { counter: 60, counterFin: 80, rushFinish: 80, break: 100, breakTele: 60 }, // フィールドの絵だけ止める長さ(3.1)
   zoneGraceMs: 300, // 区域の名残(D250、N-11):連打区域の始まりの前と終わりの後この ms の押しは、敵の番でも罰(D238)を当てず何もしない。0 で切れる(?zonegrace=0〜600)
   zoneHitStopMs: 40, // 区域の押しのヒットストップ(フィールドの演出だけ、D224、仮) // 区域の攻撃力 = 1 発 × 使った数 × これ(D220)
   counterRed: 4, // 押して当たらなかった(大成功、COUNTER!)
@@ -227,6 +229,7 @@ export function applyV004Params(q) {
   const bf = (q.get('bossfit') || '').toLowerCase();
   CONFIG.bossFit = bf === 'off' || bf === '0' ? null : urlNum(q, 'bossfit', CONFIG.bossFit, 0.7, 0.92);
   CONFIG.punch = urlNum(q, 'punch', CONFIG.punch, 0, 2);
+  if ((q.get('juice') || '').toLowerCase() === 'off') { CONFIG.juice = false; CONFIG.punch = 0; }
 }
 
 // 手動オフセットは入力の種類ごと(input.md 2 章)。CONFIG.offsetMs は今使っている種類の値(useOffsetOf で切り替える)

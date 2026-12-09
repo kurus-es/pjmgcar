@@ -61,6 +61,18 @@ export const CONFIG = {
   stockNoteBonus: 1.5, // 連打区域の中でノーツに合わせた時の倍率
   stockOffCoef: 0.5, // 区域の外のストックの攻撃 = 基礎 × これ × 倍率 × 区間(D213 で 0.3、D219 で 0.5 に戻した)
   zoneScale: 0.35,
+  // 版 0.0.4 の大きさ(V004-design 1 章)。絵だけ大きくする(当たり・BOSS_R・playerRadius は変えない)
+  bossScale: 1.6, // ボスの絵の倍率(?boss=1.0〜2.2、N-12)
+  meScale: 1.4, // 自キャラの絵の倍率(?me=1.0〜2.0、N-13)
+  // カメラ(V004-design 1.3・1.4・3.4)
+  lowView: 0.15, // アビリティを押している間の視点の下げ(床の縦の縮み)の最大。0 で切れる(?low=0〜0.3、N-14)
+  lowSec: 1.2, // 下がり切るまでの秒(?lowsec=0.2〜5)
+  bossFit: 0.86, // 横向きで予兆の無い間、ボスを入れるためにプレイヤーを下げて映してよい一番下の高さ(窓の上からの割合。ふだんは 0.70、D182)。null で切れる(?bossfit=off、N-6)
+  // ※ 設計書 1.3 の 0.58 は向きが逆(58 % に上げると上に映る所が狭まりボスが入らない)ので、ねらいに合わせて 0.86(縦と同じ)にした(V004-7 の報告)
+  punch: 1, // カメラの寄せの倍率(?punch=0〜2。0 で切れる)
+  juice: true, // 版 0.0.4 の演出(V004-design 3 章:止め・つぶれ・吸い込み・寄せ・撃破の流れ・撃破の音)。?juice=off で 0.0.3 と同じ見せ方(比べる用)
+  hitStopMs: { counter: 60, counterFin: 80, rushFinish: 80, break: 100, breakTele: 60 }, // フィールドの絵だけ止める長さ(3.1)
+  zoneGraceMs: 300, // 区域の名残(D250、N-11):連打区域の始まりの前と終わりの後この ms の押しは、敵の番でも罰(D238)を当てず何もしない。0 で切れる(?zonegrace=0〜600)
   zoneHitStopMs: 40, // 区域の押しのヒットストップ(フィールドの演出だけ、D224、仮) // 区域の攻撃力 = 1 発 × 使った数 × これ(D220)
   counterRed: 4, // 押して当たらなかった(大成功、COUNTER!)
   counterRedOk: 1, // 押したが当たった(成功)
@@ -202,7 +214,22 @@ export function applyUrlParams() {
   if ((q.get('tempo') || '').toLowerCase() === 'old') CONFIG.tempo = 'old'; // ?tempo=old:前の流れ(敵の番の長押し・こちらの番の 1 拍。T33 の比べる用)
   if ((q.get('green') || '').toLowerCase() === 'off') CONFIG.greenNotes = false; // ?green=off:敵の番の緑も消す(案 A を試す)
   CONFIG.mute = q.get('mute') === '1'; // ?mute=1:全体の音量を 0(タイミング・判定は普段どおり。自動の確かめはこれで)
+  applyV004Params(q);
   if (q.get('mpbeat') === '0') { CONFIG.mpPerBeat = 0; CONFIG.mpPerGood = 0; CONFIG.mpPerAccent = 0; CONFIG.mpPerOff = 0; }
+}
+
+// 版 0.0.4 の URL で試せる値(設計書 V004-design 0 章)。読めない値・範囲の外は既定値のまま / 端に寄せる
+export const urlNum = (q, name, def, lo, hi) => { const v = q.get(name); if (v === null || v.trim() === '') return def; const n = Number(v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : def; };
+export function applyV004Params(q) {
+  CONFIG.zoneGraceMs = urlNum(q, 'zonegrace', CONFIG.zoneGraceMs, 0, 600);
+  CONFIG.bossScale = urlNum(q, 'boss', CONFIG.bossScale, 1, 2.2);
+  CONFIG.meScale = urlNum(q, 'me', CONFIG.meScale, 1, 2);
+  CONFIG.lowView = urlNum(q, 'low', CONFIG.lowView, 0, 0.3);
+  CONFIG.lowSec = urlNum(q, 'lowsec', CONFIG.lowSec, 0.2, 5);
+  const bf = (q.get('bossfit') || '').toLowerCase();
+  CONFIG.bossFit = bf === 'off' || bf === '0' ? null : urlNum(q, 'bossfit', CONFIG.bossFit, 0.7, 0.92);
+  CONFIG.punch = urlNum(q, 'punch', CONFIG.punch, 0, 2);
+  if ((q.get('juice') || '').toLowerCase() === 'off') { CONFIG.juice = false; CONFIG.punch = 0; }
 }
 
 // 手動オフセットは入力の種類ごと(input.md 2 章)。CONFIG.offsetMs は今使っている種類の値(useOffsetOf で切り替える)

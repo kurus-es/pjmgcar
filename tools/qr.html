@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>スマホで開く QR</title>
+<style>
+  :root { --bg: #f6f6f4; --fg: #1d1d1b; --sub: #666; --card: #fff; --line: #ddd; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #18181a; --fg: #eee; --sub: #aaa; --card: #242427; --line: #3a3a3e; } }
+  body { margin: 0; padding: 16px; background: var(--bg); color: var(--fg);
+         font-family: system-ui, "Segoe UI", "Hiragino Sans", "Yu Gothic UI", sans-serif; }
+  h1 { font-size: 20px; margin: 0 0 8px; }
+  p { margin: 4px 0; color: var(--sub); line-height: 1.6; }
+  .row { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; text-align: center; }
+  .card h2 { font-size: 16px; margin: 0 0 8px; }
+  canvas { background: #fff; border-radius: 4px; display: block; margin: 0 auto; }
+  code { font-size: 14px; word-break: break-all; }
+  .ip { margin-top: 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  input { font-size: 16px; padding: 6px 8px; width: 12em; }
+  button { font-size: 16px; padding: 6px 12px; }
+  .warn { color: #c0392b; font-weight: bold; }
+</style>
+</head>
+<body>
+<h1>スマホでモックを開く QR</h1>
+<p>スマホを PC と同じ Wi-Fi につないで、カメラで読んでください。開いたら横向きにします。</p>
+<p id="hint"></p>
+<div class="ip">
+  <label for="ip">PC の IP:</label><input id="ip" inputmode="decimal" placeholder="例 192.168.10.104">
+  <label for="port">ポート:</label><input id="port" inputmode="numeric" style="width:5em">
+  <button id="go">QR を作る</button>
+</div>
+<div class="row">
+  <div class="card"><h2>音なし(?mute=1)</h2><canvas id="c1"></canvas><code id="u1"></code></div>
+  <div class="card"><h2>音あり</h2><canvas id="c2"></canvas><code id="u2"></code></div>
+</div>
+<p style="margin-top:16px">開けない時:Windows のネットワークが「パブリック」だと、ファイアウォールに止められます。
+Python の通信を許可するか、ネットワークを「プライベート」にしてください。</p>
+<script type="module">
+import { makeQR } from './qrcode.js';
+
+const params = new URLSearchParams(location.search);
+const host = location.hostname;
+const isLocal = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]' || host === '';
+const ipBox = document.getElementById('ip');
+const portBox = document.getElementById('port');
+ipBox.value = params.get('ip') || (isLocal ? '' : host);
+portBox.value = params.get('port') || location.port || '8123';
+
+function draw(canvas, text) {
+  const qr = makeQR(text);
+  const quiet = 4, scale = Math.max(4, Math.floor(280 / (qr.size + quiet * 2)));
+  const px = (qr.size + quiet * 2) * scale;
+  canvas.width = canvas.height = px;
+  const g = canvas.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, px, px);
+  g.fillStyle = '#000';
+  for (let y = 0; y < qr.size; y++) for (let x = 0; x < qr.size; x++) {
+    if (qr.modules[y][x]) g.fillRect((x + quiet) * scale, (y + quiet) * scale, scale, scale);
+  }
+  canvas.dataset.text = text;
+}
+
+function render() {
+  const ip = ipBox.value.trim();
+  const port = portBox.value.trim() || '8123';
+  const hint = document.getElementById('hint');
+  if (!ip) {
+    hint.innerHTML = '<span class="warn">この PC の IP を入れてください</span>(localhost ではスマホから開けません。'
+      + 'PowerShell で <code>ipconfig</code> の「IPv4 アドレス」、または <code>tools/show-qr.ps1</code> を使うと自動で入ります)';
+    return;
+  }
+  hint.textContent = '';
+  const base = `http://${ip}:${port}/`;
+  draw(document.getElementById('c1'), base + '?mute=1');
+  draw(document.getElementById('c2'), base);
+  document.getElementById('u1').textContent = base + '?mute=1';
+  document.getElementById('u2').textContent = base;
+}
+document.getElementById('go').addEventListener('click', render);
+ipBox.addEventListener('keydown', (e) => { if (e.key === 'Enter') render(); });
+render();
+</script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+{
+  "boss": { "name": "Bad Chart", "hp": 3000 },
+  "song": { "fieldScale": [1.5, 2.5], "grid": "3-6", "notes": "ch13" },
+  "attacks": {
+    "01": { "name": "予兆 1 拍(R1)", "shape": "circle", "at": "player", "radius": 60, "telegraph": 1, "damage": 10 },
+    "02": { "name": "普通の円", "shape": "circle", "at": "boss", "radius": 100, "telegraph": 4, "damage": 10 },
+    "03": { "name": "知らない形", "shape": "star", "at": "boss", "radius": 100, "telegraph": 4, "damage": 10 },
+    "04": { "name": "半径が無い", "shape": "circle", "at": "boss", "telegraph": 4, "damage": 10 },
+    "05": { "name": "from と aim が同じ", "shape": "line", "from": "boss", "aim": "boss", "width": 50, "length": 400, "telegraph": 4, "damage": 10 },
+    "06": { "name": "予兆が開始より前", "shape": "circle", "at": "player", "radius": 60, "telegraph": 8, "damage": 10 },
+    "0a": { "name": "大技(小文字のキー)", "shape": "tankshadow", "length": 230, "width": 90, "telegraph": 8, "damage": 80 },
+    "0B": { "name": "大技(予兆が遅い)", "shape": "tankshadow", "length": 230, "width": 90, "telegraph": 2, "damage": 80 },
+    "07": { "name": "重い攻撃の予兆 2 拍(R1 の 0.9 秒)", "shape": "circle", "at": "boss", "radius": 40, "telegraph": 2, "damage": 25 },
+    "08": { "name": "足元の円 A(R12)", "shape": "circle", "at": "player", "radius": 50, "telegraph": 4, "damage": 10 },
+    "09": { "name": "足元の円 B(R12)", "shape": "circle", "at": "player", "radius": 50, "telegraph": 4, "damage": 10 }
+  }
+}

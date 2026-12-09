@@ -1,0 +1,146 @@
+// Web Audio で BMS の BGM チャンネルを鳴らす。時間はすべて AudioContext.currentTime 基準。
+export class AudioEngine {
+  constructor() {
+    this.maxLate = 0.05; // 1 秒より短い音は、予定からこれより遅れたら鳴らさない(長い音と 50 ms 以内の遅れは、遅れた分だけ先から)
+    this.ctx = new AudioContext({ latencyHint: 'interactive' });
+    this.master = this.ctx.createGain();
+    this.master.gain.value = 0.8;
+    this.master.connect(this.ctx.destination);
+    this.buffers = {};
+    this.startTime = null;
+    this.queue = [];
+    this.idx = 0;
+    this.sources = new Set();
+  }
+
+  async loadWavs(baseUrl, wavMap) {
+    const missing = [];
+    await Promise.all(Object.entries(wavMap).map(async ([id, file]) => {
+      const names = [file, file.replace(/\.wav$/i, '.ogg'), file.replace(/\.ogg$/i, '.wav')];
+      for (const name of [...new Set(names)]) {
+        try {
+          const res = await fetch(baseUrl + name);
+          if (!res.ok) continue;
+          this.buffers[id] = await this.ctx.decodeAudioData(await res.arrayBuffer());
+          return;
+        } catch { /* 次の拡張子を試す */ }
+      }
+      missing.push(file);
+    }));
+    return missing;
+  }
+
+  start(bgmEvents, leadIn) {
+    this.stop();
+    this.queue = bgmEvents;
+    this.idx = 0;
+    this.startTime = this.ctx.currentTime + leadIn;
+  }
+
+  stop() {
+    for (const s of this.sources) { try { s.stop(); } catch {} }
+    this.sources.clear();
+    this.startTime = null;
+  }
+
+  // 一時停止からの再開。曲の時刻 P の音が ctx 時刻 startTime + P に鳴るようにする。
+  // P の時点で鳴っていたはずの音は、経過位置から鳴らし直す(start(when, offset))。
+  resumeAt(bgmEvents, P, startTime) {
+    this.stop();
+    this.queue = bgmEvents;
+    this.startTime = startTime;
+    this.resumeLog = [];
+    let i = 0;
+    for (; i < bgmEvents.length && bgmEvents[i].time < P; i++) {
+      const e = bgmEvents[i], buf = this.buffers[e.wav];
+      if (!buf) continue;
+      const offset = P - e.time;
+      if (offset >= buf.duration) continue;
+      const when = startTime + P;
+      this.play(buf, when, offset);
+      this.resumeLog.push({ wav: e.wav, eventTime: e.time, when, offset });
+    }
+    this.idx = i;
+  }
+
+  play(buf, when, offset = 0) {
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(this.master);
+    const now = this.ctx.currentTime;
+    if (when < now) { offset += now - when; when = now; } // 処理落ちで遅れたら、遅れた分だけ先の位置から(QA Q15)
+    if (offset >= buf.duration) return src;
+    src.start(when, offset);
+    this.sources.add(src);
+    src.onended = () => this.sources.delete(src);
+    return src;
+  }
+
+  // 先読みスケジューラ(毎フレーム呼ぶ)
+  update(lookahead = 0.3) {
+    if (this.startTime === null) return;
+    const now = this.ctx.currentTime;
+    while (this.idx < this.queue.length) {
+      const e = this.queue[this.idx];
+      const when = this.startTime + e.time;
+      if (when > now + lookahead) break;
+      this.idx++;
+      const buf = this.buffers[e.wav];
+      if (!buf || when + buf.duration < now) continue;
+      if (buf.duration < 1 && now - when > this.maxLate) continue; // 1 秒より短い音は 50 ms より遅れたら鳴らさない。長い音は遅れた分だけ先から(combat 2、QA Q15)
+      this.play(buf, when);
+    }
+  }
+
+  // 「今スピーカーから出ている音」の AudioContext 時刻
+  // 「今聞こえている ctx 時刻」を performance.now() の時刻 perfNow で返す(combat 2)。
+  // 2 つの時計の差 k = 聞こえている ctx 時刻 − perf 時刻(秒)を求めてならし、perfNow / 1000 + k を返す。
+  //  - getOutputTimestamp() の値と currentTime − outputLatency の差が 0.5 秒を超えたら、getOutputTimestamp() は使わない
+  //  - k は指数移動平均(α 0.1)でならす。30 ms 以上急に変わったら(一時停止・機器の切り替えなど)ならさず置き換える
+  heardCtxTime(perfNow, autoLatency) {
+    const ctx = this.ctx;
+    const nowPerf = performance.now();
+    const lat = autoLatency ? (ctx.outputLatency || ctx.baseLatency || 0) : 0;
+    const kFallback = ctx.currentTime - lat - nowPerf / 1000;
+    let k = kFallback, src = 'latency';
+    if (autoLatency && ctx.getOutputTimestamp) {
+      const ts = ctx.getOutputTimestamp();
+      if (ts.performanceTime > 0 && ts.contextTime > 0) {
+        const kTs = ts.contextTime - ts.performanceTime / 1000;
+        if (Math.abs(kTs - kFallback) <= 0.5) { k = kTs; src = 'timestamp'; }
+      }
+    }
+    if (this.kSmooth == null || Math.abs(k - this.kSmooth) >= 0.03) this.kSmooth = k;
+    else this.kSmooth += 0.1 * (k - this.kSmooth);
+    this.latencySource = src;
+    return perfNow / 1000 + this.kSmooth;
+  }
+
+  // 効果音(合成)。when を渡すとその ctx 時刻に鳴らす。freq は着弾音の音程
+  sfx(kind, when = null, freq = null) {
+    const ctx = this.ctx, t = Math.max(when ?? ctx.currentTime, ctx.currentTime);
+    if (kind === 'impact' || kind === 'impactBig') return this.tom(t, freq ?? 110, kind === 'impactBig');
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    const p = { hit: [880, 0.08, 0.15], bonus: [1320, 0.12, 0.18], miss: [180, 0.1, 0.12], hurt: [90, 0.25, 0.4], ability: [660, 0.35, 0.3], abilityNormal: [520, 0.2, 0.22], charge: [440, 0.05, 0.05], click: [1760, 0.04, 0.2], clickLast: [2640, 0.06, 0.25] }[kind] || [440, 0.1, 0.1];
+    o.type = kind === 'hurt' ? 'sawtooth' : 'square';
+    o.frequency.setValueAtTime(freq ?? p[0], t); // freq を渡すと音の高さを変える(区域の HIT ごとに半音上げ、D225)
+    if (kind === 'ability' || kind === 'abilityNormal') o.frequency.exponentialRampToValueAtTime(p[0] * 3, t + p[1]);
+    g.gain.setValueAtTime(p[2] * 0.5, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + p[1]);
+    o.connect(g).connect(this.master);
+    o.start(t); o.stop(t + p[1] + 0.02);
+  }
+
+  // 着弾音:音程のある短いタム(曲の打楽器の 1 つとして鳴らす)。big = 大技(低く長い)
+  tom(t, freq, big = false) {
+    const ctx = this.ctx, len = big ? 0.9 : 0.3;
+    const o = ctx.createOscillator(), o2 = ctx.createOscillator(), g = ctx.createGain(), g2 = ctx.createGain();
+    o.type = 'sine'; o2.type = 'triangle';
+    o.frequency.setValueAtTime(freq * 1.6, t); o.frequency.exponentialRampToValueAtTime(freq, t + 0.04);
+    o2.frequency.setValueAtTime(freq * 2, t);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(big ? 0.7 : 0.45, t + 0.004); g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+    g2.gain.setValueAtTime(0.0001, t); g2.gain.exponentialRampToValueAtTime(0.12, t + 0.003); g2.gain.exponentialRampToValueAtTime(0.0001, t + 0.08);
+    o.connect(g).connect(this.master); o2.connect(g2).connect(this.master);
+    o.start(t); o2.start(t); o.stop(t + len + 0.02); o2.stop(t + 0.1);
+  }
+}

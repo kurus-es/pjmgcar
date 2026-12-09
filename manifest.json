@@ -1,0 +1,10 @@
+{
+  "name": "音ゲー×RPG モック",
+  "short_name": "音ゲーRPG",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "any",
+  "background_color": "#07080d",
+  "theme_color": "#07080d"
+}

@@ -1,0 +1,202 @@
+{
+  "boss": {
+    "name": "Phase Warden",
+    "hp": 39864,
+    "hpEasy": 20191,
+    "hpVeryEasy": 11142,
+    "breakLook": "broken"
+  },
+  "song": {
+    "grid": "4-8",
+    "notes": "chart"
+  },
+  "arenaNote": "座標はフィールド内 1200x1250(camera 1 章、D156)。ボスは (600,160)、タンクは (600,360)、自機の始まりは (600,540)。攻撃は songs/test と同じ種類(0A の予兆だけ 16 拍)。作り直しは tools/gen-song-kawari.mjs",
+  "attacks": {
+    "01": {
+      "name": "追尾サークル",
+      "shape": "circle",
+      "at": "player",
+      "radius": 80,
+      "telegraph": 3,
+      "damage": 15
+    },
+    "02": {
+      "name": "ビーム",
+      "shape": "line",
+      "from": "boss",
+      "aim": "player",
+      "width": 80,
+      "length": 1900,
+      "telegraph": 3,
+      "damage": 20
+    },
+    "03": {
+      "name": "扇薙ぎ",
+      "shape": "fan",
+      "from": "boss",
+      "aim": "player",
+      "angle": 70,
+      "radius": 600,
+      "telegraph": 4,
+      "damage": 20
+    },
+    "04": {
+      "name": "足元爆発",
+      "shape": "circle",
+      "at": "boss",
+      "radius": 200,
+      "telegraph": 4,
+      "damage": 25
+    },
+    "05": {
+      "name": "ドーナツ",
+      "shape": "donut",
+      "at": "boss",
+      "inner": 340,
+      "outer": 1900,
+      "telegraph": 3,
+      "damage": 25
+    },
+    "06": {
+      "name": "左の帯",
+      "shape": "rect",
+      "rect": [
+        150,
+        0,
+        380,
+        1250
+      ],
+      "telegraph": 4,
+      "damage": 30
+    },
+    "07": {
+      "name": "右の帯",
+      "shape": "rect",
+      "rect": [
+        670,
+        0,
+        380,
+        1250
+      ],
+      "telegraph": 4,
+      "damage": 30
+    },
+    "08": {
+      "name": "外周",
+      "shape": "donut",
+      "at": [
+        600,
+        700
+      ],
+      "inner": 380,
+      "outer": 1900,
+      "telegraph": 3,
+      "damage": 20
+    },
+    "09": {
+      "name": "十字",
+      "shape": "cross",
+      "at": [
+        600,
+        700
+      ],
+      "width": 150,
+      "length": 1500,
+      "telegraph": 4,
+      "damage": 20
+    },
+    "0A": {
+      "name": "メテオ(タンクの後ろへ)",
+      "shape": "tankshadow",
+      "length": 400,
+      "width": 160,
+      "telegraph": 16,
+      "damage": 80
+    },
+    "0B": {
+      "name": "横なぎ",
+      "shape": "line",
+      "from": [
+        0,
+        760
+      ],
+      "angleDeg": 0,
+      "width": 140,
+      "length": 1200,
+      "telegraph": 3,
+      "damage": 20
+    },
+    "0C": {
+      "name": "縦なぎ",
+      "shape": "line",
+      "from": [
+        600,
+        0
+      ],
+      "angleDeg": 90,
+      "width": 140,
+      "length": 1250,
+      "telegraph": 3,
+      "damage": 20
+    },
+    "0D": {
+      "name": "連鎖爆発",
+      "shape": "seq",
+      "stepBeats": 1,
+      "telegraph": 3,
+      "damage": 15,
+      "parts": [
+        {
+          "shape": "circle",
+          "at": [
+            240,
+            860
+          ],
+          "radius": 110
+        },
+        {
+          "shape": "circle",
+          "at": [
+            480,
+            860
+          ],
+          "radius": 110
+        },
+        {
+          "shape": "circle",
+          "at": [
+            720,
+            860
+          ],
+          "radius": 110
+        },
+        {
+          "shape": "circle",
+          "at": [
+            960,
+            860
+          ],
+          "radius": 110
+        }
+      ]
+    },
+    "0E": {
+      "name": "二つの安全地帯",
+      "shape": "safezone",
+      "safe": [
+        [
+          300,
+          625,
+          150
+        ],
+        [
+          900,
+          625,
+          150
+        ]
+      ],
+      "telegraph": 7,
+      "damage": 25
+    }
+  }
+}

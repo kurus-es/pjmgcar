@@ -1,0 +1,54 @@
+{
+  "boss": {
+    "name": "Counter Check",
+    "hp": 3000,
+    "hpEasy": 1000
+  },
+  "song": {
+    "grid": "4-8",
+    "notes": "chart"
+  },
+  "attacks": {
+    "01": {
+      "name": "スタート地点の円",
+      "shape": "circle",
+      "at": [
+        600,
+        540
+      ],
+      "radius": 70,
+      "telegraph": 3,
+      "damage": 15
+    },
+    "02": {
+      "name": "ビーム(下向き)",
+      "shape": "line",
+      "from": "boss",
+      "angleDeg": 90,
+      "width": 70,
+      "length": 1250,
+      "telegraph": 3,
+      "damage": 20
+    },
+    "04": {
+      "name": "足元爆発",
+      "shape": "circle",
+      "at": "boss",
+      "radius": 190,
+      "telegraph": 4,
+      "damage": 25
+    },
+    "06": {
+      "name": "左の帯",
+      "shape": "rect",
+      "rect": [
+        150,
+        0,
+        380,
+        1250
+      ],
+      "telegraph": 4,
+      "damage": 30
+    }
+  }
+}

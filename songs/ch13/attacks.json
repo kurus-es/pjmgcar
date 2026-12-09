@@ -1,0 +1,7 @@
+{
+  "boss": { "name": "Rest Check", "hp": 1000 },
+  "song": { "fieldScale": [1.5, 2.5], "grid": "4-8", "notes": "chart" },
+  "attacks": {
+    "01": { "name": "足元爆発", "shape": "circle", "at": "boss", "radius": 150, "telegraph": 4, "damage": 10 }
+  }
+}

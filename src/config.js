@@ -61,6 +61,7 @@ export const CONFIG = {
   stockNoteBonus: 1.5, // 連打区域の中でノーツに合わせた時の倍率
   stockOffCoef: 0.5, // 区域の外のストックの攻撃 = 基礎 × これ × 倍率 × 区間(D213 で 0.3、D219 で 0.5 に戻した)
   zoneScale: 0.35,
+  zoneGraceMs: 300, // 区域の名残(D250、N-11):連打区域の始まりの前と終わりの後この ms の押しは、敵の番でも罰(D238)を当てず何もしない。0 で切れる(?zonegrace=0〜600)
   zoneHitStopMs: 40, // 区域の押しのヒットストップ(フィールドの演出だけ、D224、仮) // 区域の攻撃力 = 1 発 × 使った数 × これ(D220)
   counterRed: 4, // 押して当たらなかった(大成功、COUNTER!)
   counterRedOk: 1, // 押したが当たった(成功)
@@ -202,7 +203,14 @@ export function applyUrlParams() {
   if ((q.get('tempo') || '').toLowerCase() === 'old') CONFIG.tempo = 'old'; // ?tempo=old:前の流れ(敵の番の長押し・こちらの番の 1 拍。T33 の比べる用)
   if ((q.get('green') || '').toLowerCase() === 'off') CONFIG.greenNotes = false; // ?green=off:敵の番の緑も消す(案 A を試す)
   CONFIG.mute = q.get('mute') === '1'; // ?mute=1:全体の音量を 0(タイミング・判定は普段どおり。自動の確かめはこれで)
+  applyV004Params(q);
   if (q.get('mpbeat') === '0') { CONFIG.mpPerBeat = 0; CONFIG.mpPerGood = 0; CONFIG.mpPerAccent = 0; CONFIG.mpPerOff = 0; }
+}
+
+// 版 0.0.4 の URL で試せる値(設計書 V004-design 0 章)。読めない値・範囲の外は既定値のまま / 端に寄せる
+export const urlNum = (q, name, def, lo, hi) => { const v = q.get(name); if (v === null || v.trim() === '') return def; const n = Number(v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : def; };
+export function applyV004Params(q) {
+  CONFIG.zoneGraceMs = urlNum(q, 'zonegrace', CONFIG.zoneGraceMs, 0, 600);
 }
 
 // 手動オフセットは入力の種類ごと(input.md 2 章)。CONFIG.offsetMs は今使っている種類の値(useOffsetOf で切り替える)

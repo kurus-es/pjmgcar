@@ -237,7 +237,7 @@ function newState() {
       beats: 0, accents: 0, accentTotal: bonusNotes.length, offs: 0, doubles: 0, locked: 0, merged: 0,
       releases: { just: 0, quarter: 0, loose: 0, bonus: 0 }, maxN: 0, hurt: 0,
       bonus: { total: 0, pressed: 0, released: 0, dmg: [] }, // ボーナスノーツ(D189):数・押せた・◎ で離せた・1 回ごとの与ダメ
-      stock: { hit: 0, miss: 0, auto: 0, zoneExit: 0, spent: 0, spentZone: 0, fumbles: 0, stockDmg: 0, zoneDmg: 0, zoneEmpty: 0, autoDmg: 0 }, // ストック(T30):増えた(合わせた・見逃した・自動・区域を出た)・使った(区域の外 / 中)・ファンブル・ダメージ
+      stock: { hit: 0, miss: 0, auto: 0, zoneExit: 0, spent: 0, spentZone: 0, fumbles: 0, stockDmg: 0, zoneDmg: 0, zoneEmpty: 0, zoneTail: 0, autoDmg: 0 }, // ストック(T30):増えた(合わせた・見逃した・自動・区域を出た)・使った(区域の外 / 中)・ファンブル・ダメージ
       devs: [], // 当たった攻撃の符号つきのずれ(秒。負 = 早い = FAST)
       multSum: 0, multCount: 0, // 攻撃の判定ごとの倍率の平均用
       mInc: { 1: 0, 2: 0, 4: 0 }, // m の増え方ごとの回数(+1 連打ミス / +2 強 / +4 最強)
@@ -1092,6 +1092,9 @@ function judgeAttack(t) {
   if (enemyTurnAt(t) && !zone) {
     const okT = grid.note && !grid.note.used && inWin(grid.d), okA = acc && !acc.note.used && Math.abs(acc.d) <= WA + EPS;
     if (!okT && !okA) {
+      // 区域の名残(D250、N-11):区域の終わりの後・始まりの前 zoneGraceMs の押しは何もしない(コンボ・m・ストック・ダメージ・MP とも変えない)
+      const zg = (CONFIG.zoneGraceMs || 0) / 1000;
+      if (zg > 0 && stockOn() && (S.zones || []).some((z) => (t >= z.endTime - EPS && t < z.endTime + zg) || (t >= z.startTime - zg && t < z.startTime))) { S.stats.stock.zoneTail = (S.stats.stock.zoneTail || 0) + 1; return { kind: 'zoneTail', d: NaN }; }
       S.stats.idle = (S.stats.idle || 0) + 1; // 敵の番の空振り(数えるだけ)
       S.prevAttackWasOff = true; offBeatPenalty(t, false); S.lastOffAt = t; S.stats.offs++; S.stats.grades.OFF++;
       return { kind: 'off', d: grid.d, dmg: 0, m: S.m, inc: S.lastChain?.at === t ? S.lastChain.inc : 1, reason: 'rest', rapid: false, fumble: false, enemyTurn: true };
@@ -1394,7 +1397,7 @@ function showAttack(r, t) {
   if (r.kind === 'accent') { setJudge(`ACCENT ${r.grade}`, C.gold, 17, 1, fastSlow(r.grade, r.d)); S.foot = null; S.accentFlashAt = S.t; audio?.sfx('bonus'); fxHit('bonus', r.grade); }
   else if (r.kind === 'beat') { setFoot(r.grade, GRADE_COL[r.grade], r.d); audio?.sfx('hit'); fxHit(r.quarter ? 'quarter' : 'eighth', r.grade); if (r.counter && r.counter !== 'pending') showCounter(r.counter); }
   else if (r.kind === 'stock') { if (!JUDGE_MIN) S.foot = { text: r.zone ? `×${S.stock}` : 'STOCK', color: C.gold, at: S.t, fs: '' }; audio?.sfx('hit'); fxHit('eighth', 'GOOD'); }
-  else if (r.kind === 'zoneEmpty') { /* 区域の中でストック 0:何もしない(D208) */ }
+  else if (r.kind === 'zoneEmpty' || r.kind === 'zoneTail') { /* 区域の中でストック 0(D208)・区域の名残(D250):何もしない */ }
   else if (r.kind === 'green') { setFoot(r.grade, GRADE_COL[r.grade], r.d); audio?.sfx('hit'); fxHit('quarter', r.grade); if (r.counter && r.counter !== 'pending') showCounter(r.counter); }
   else { S.foot = { text: r.fumble ? 'FUMBLE' : `OFF ${OFF_REASON[r.reason] || ''}`.trim(), color: r.fumble ? '#ff8aa0' : '#9aa0b0', at: S.t, fs: '' }; audio?.sfx('miss'); fxHit('miss'); if (CONFIG.offBeatMode === 'notes') S.comboBreakAt = S.t; }
   return r;

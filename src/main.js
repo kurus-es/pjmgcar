@@ -467,7 +467,7 @@ function updateCamFx(dt, t, bigTele) {
   let want = 0;
   if (low > 0 && ch) { const u = Math.min(1, Math.max(0, (t - ch.start) / (CONFIG.lowSec || 1.2))); want = low * u * u * (3 - 2 * u); }
   const d0 = S.lowD || 0;
-  if (want >= d0) S.lowD = bigTele ? d0 : want;
+  if (want >= d0) S.lowD = bigTele ? d0 : Math.min(want, d0 + dt * low * 1.5 / (CONFIG.lowSec || 1.2)); // 上がる速さの上限 = smoothstep の一番急な所(予兆の後に跳ばない。レビュー V005 の 1)
   else S.lowD = ch && bigTele ? d0 : want + (d0 - want) * Math.exp(-dt / 0.25);
   if (S.lowD < 1e-4) S.lowD = 0;
   // 寝たカメラ(N-21、設計書 1.3):押している間 d = tilt × smoothstep(h / tiltsec)。離したら時定数 0.25 秒で 0 へ(1 秒で 0.02 未満、1.6 の 5)。
@@ -476,7 +476,7 @@ function updateCamFx(dt, t, bigTele) {
   let tw = 0;
   if (tmax > 0 && ch) { const u = Math.min(1, Math.max(0, (t - ch.start) / (CONFIG.tiltSec || 1.2))); tw = tmax * u * u * (3 - 2 * u); }
   const e0 = S.tiltD || 0;
-  if (tw >= e0) S.tiltD = bigTele ? e0 : tw;
+  if (tw >= e0) S.tiltD = bigTele ? e0 : Math.min(tw, e0 + dt * tmax * 1.5 / (CONFIG.tiltSec || 1.2)); // 寝る速さの上限 = smoothstep の一番急な所。大技の予兆の間に押し続けても、終わった時に 1 フレームで倒れない(レビュー V005 の 1)
   else S.tiltD = ch && bigTele ? e0 : tw + (e0 - tw) * Math.exp(-dt / 0.25);
   if (!(S.tiltD >= 1e-3)) S.tiltD = 0; // NaN も 0 に
   // 寄せ:k は立ち上がりで 0 → 1、戻りで 1 → 0(どちらも ease-out)
@@ -3055,7 +3055,7 @@ function drawTiltFloor(T, t, beat, sec, chg, pulse, tk) {
     const bg = BOARD_G;
     bg.setTransform(bs, 0, 0, bs, -bx0 * bs, -by0 * bs); bg.globalAlpha = 1; bg.globalCompositeOperation = 'source-over';
     bg.fillStyle = boardPattern(); bg.fillRect(bx0, by0, bwF, bhF);
-    const g0 = g, vs = viewScale; g = bg; viewScale = bs;
+    const g0 = g, vs = viewScale; g = bg; viewScale = vs * kn; // 板の中の minPx は近い所(窓の下の端)の倍率で(今は板の中で minPx を使う物は無い。レビュー V005 の 3)
     try { // 床の板:下地・格子・番の色・予兆・着弾・足元の輪(今の描き方の関数をそのまま)
       drawFloorBase(sec, pulse, tk);
       drawTints(bx0, by0, bwF, bhF, sec, chg, pulse, tk);
@@ -3102,7 +3102,7 @@ function drawPopupsTilt(T, t, bossIn) {
     let x, y, sc;
     if (q.boss && anc) { sc = T.zoom; x = anc.x + (q.x - BOSS_POS.x) * 0.6 * sc; y = anc.y + (q.y - (BOSS_POS.y - 50)) * 0.6 * sc - k * 34 * sc; }
     else {
-      const p = q.boss ? toScreenStand(q.x, q.y, BOSS_POS.x, BOSS_POS.y, r) : toScreen(q.x, q.y, r); // ボスの数字はボスの立て札の上
+      const p = q.boss ? toScreenStand(q.x, q.y, BOSS_POS.x, BOSS_POS.y, r) : toScreenStand(q.x, q.y, S.player.x, S.player.y, r); // 数字は立て札の上(ボスはボスの、ほかは自キャラの足元から。レビュー V005 の 5)
       if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
       sc = Math.max(p.k || 0, T.zoom * 0.8); x = p.x; y = p.y - k * 34 * sc;
     }

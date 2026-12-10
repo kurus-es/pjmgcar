@@ -69,8 +69,9 @@ export class Fx {
     return [(Math.random() - 0.5) * this.shakeAmp, (Math.random() - 0.5) * this.shakeAmp];
   }
 
-  // フィールド内の演出
-  drawWorld(g) {
+  // フィールド内の演出。proj(x, y) → { x, y, k, ky, ok } を渡すと、窓の座標へ写して描く(寝たカメラ、版 0.0.5)
+  drawWorld(g, proj = null) {
+    if (proj) { this.drawWorldProj(g, proj); return; }
     g.save();
     g.globalCompositeOperation = 'lighter';
     for (const b of this.beams) {
@@ -96,6 +97,40 @@ export class Fx {
       g.globalAlpha = k;
       const s = p.size * (0.5 + k);
       g.drawImage(glowTex(p.color), p.x - s, p.y - s, s * 2, s * 2);
+    }
+    g.restore();
+  }
+
+  // 寝たカメラの時:線は両端を、輪は床の楕円に、粒は真ん中を写して近さの大きさで
+  drawWorldProj(g, proj) {
+    g.save();
+    g.globalCompositeOperation = 'lighter';
+    for (const b of this.beams) {
+      const p1 = proj(b.x1, b.y1), p2 = proj(b.x2, b.y2);
+      if (!p1.ok || !p2.ok) continue;
+      const k = b.life / b.max, s = (p1.k + p2.k) / 2;
+      g.strokeStyle = b.color; g.lineCap = 'round';
+      g.lineWidth = b.width * 2.5 * s; g.globalAlpha = k * 0.3;
+      g.beginPath(); g.moveTo(p1.x, p1.y); g.lineTo(p2.x, p2.y); g.stroke();
+      g.lineWidth = b.width * s; g.globalAlpha = k;
+      g.beginPath(); g.moveTo(p1.x, p1.y); g.lineTo(p2.x, p2.y); g.stroke();
+      g.strokeStyle = '#fff'; g.lineWidth = Math.max(1, b.width / 3) * s;
+      g.beginPath(); g.moveTo(p1.x, p1.y); g.lineTo(p2.x, p2.y); g.stroke();
+    }
+    for (const r of this.rings) {
+      const c = proj(r.x, r.y); if (!c.ok) continue;
+      const k = 1 - r.life / r.max;
+      const rad = r.r0 + (r.r1 - r.r0) * (1 - (1 - k) * (1 - k));
+      g.globalAlpha = 1 - k;
+      g.strokeStyle = r.color; g.lineWidth = r.width * (1 - k * 0.6) * c.k;
+      g.beginPath(); g.ellipse(c.x, c.y, rad * c.k, Math.max(0.5, rad * c.ky), 0, 0, Math.PI * 2); g.stroke();
+    }
+    for (const p of this.parts) {
+      const c = proj(p.x, p.y); if (!c.ok) continue;
+      const k = p.life / p.max;
+      g.globalAlpha = k;
+      const s = p.size * (0.5 + k) * c.k;
+      g.drawImage(glowTex(p.color), c.x - s, c.y - s, s * 2, s * 2);
     }
     g.restore();
   }

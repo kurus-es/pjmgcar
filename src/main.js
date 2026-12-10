@@ -1,6 +1,6 @@
 import { parseBMS } from './bms.js';
 import { AudioEngine } from './audio.js';
-import { CONFIG, CHANNELS, KEYS, loadOffset, saveOffset, useOffsetOf, applyUrlParams, mpRegenRate, applyPreset, applyDifficulty, loadDifficulty, DIFF_PRESETS, DIFF_LABEL, DIFF_ORDER, isEasyLike, loadUnlock, saveUnlock, urlDifficulty } from './config.js';
+import { GAME_VERSION, CONFIG, CHANNELS, KEYS, loadOffset, saveOffset, useOffsetOf, applyUrlParams, mpRegenRate, applyPreset, applyDifficulty, loadDifficulty, DIFF_PRESETS, DIFF_LABEL, DIFF_ORDER, isEasyLike, loadUnlock, saveUnlock, urlDifficulty } from './config.js';
 import { Input } from './input.js';
 import { Fx, glow } from './fx.js';
 import { drawSprite, drawFill } from './sprites.js';
@@ -10,7 +10,7 @@ import { createAlly } from './chars/ally/index.js'; // 版 0.0.2 の自機・タ
 
 // ---------- 画面レイアウト ----------
 const canvas = document.getElementById('game');
-const g = canvas.getContext('2d');
+let g = canvas.getContext('2d'); // 床の板(版 0.0.5、tiltBoard)に描く間だけ板の方へ替える
 const W = 1000, H = 700;
 const ARENA = { x: 180, y: 70, w: 800, h: 500 };
 // カメラが映す広さ(論理 px)。横の配置は ARENA と同じ 800×500。スマホの縦は幅 640 × 窓の縦横比(portrait 2 章、D163)
@@ -22,7 +22,9 @@ const BOSS_POS = { x: 600, y: 160 }, BOSS_R = 40;
 // ボスの絵の大きさ(N-12、V004-design 1.1):絵だけ CONFIG.bossScale 倍。「画面の中か」の判定は絵の大きさの BOSS_R × 1.4 × k で見る
 const bossK = () => CONFIG.bossScale || 1;
 const bossBR = () => BOSS_R * 1.4 * bossK();
-const bossInView = (v) => { const br = bossBR(); return BOSS_POS.x - br >= v.x0 && BOSS_POS.x + br <= v.x1 && BOSS_POS.y - br >= v.y0 && BOSS_POS.y + br <= v.y1; };
+const bossInView = (v) => { const br = bossBR();
+  if (v.tilt) { const q = tcProj(v.tilt, BOSS_POS.x, BOSS_POS.y); if (!q.ok) return false; const e = br * q.k; return q.x - e >= 0 && q.x + e <= VIEW.w && q.y - e * (1 + TILT_HK * v.tilt.d) >= 0 && q.y + e * 0.6 <= VIEW.h; } // 寝たカメラ:足元を写して、立つ絵の大きさで
+  return BOSS_POS.x - br >= v.x0 && BOSS_POS.x + br <= v.x1 && BOSS_POS.y - br >= v.y0 && BOSS_POS.y + br <= v.y1; };
 // ボスの絵のだいたいの範囲(フィールドの座標。上は足元 − 1.6 × R × k)
 const bossArtBox = () => { const k = bossK(), b = BOSS_POS; return { x0: b.x - BOSS_R * k, x1: b.x + BOSS_R * k, y0: b.y - 1.6 * BOSS_R * k, y1: b.y + 0.9 * BOSS_R * k }; };
 // 点 (x, y) を中心に k 倍する(絵だけを大きくする時)
@@ -31,7 +33,9 @@ const TANK_POS = { x: 600, y: 360 }, TANK_R = 18;
 // キャラクターの部品(設計書 7.2 の 1)。1 回だけ作る。高さ Z は画面で Z × HEIGHT_K だけ上に描く(1.2)
 const HEIGHT_K = 1.0;
 // 視点を下げた時のキャラの背(1.4):画面での背 hv = 1 + 2d。縦に sy で縮んで描かれるので部品へは HEIGHT_K × hv / sy を渡す
-const charHK = () => { const d = S && cameraOn() ? S.lowD || 0 : 0; return HEIGHT_K * (1 + 2 * d) / (1 - d); };
+const charHK = () => { const d = S && cameraOn() ? S.lowD || 0 : 0, e = S && S.tc && cameraOn() ? S.tc.d : 0; return HEIGHT_K * (1 + 2 * d) / (1 - d) * (1 + TILT_HK * e); };
+// 寝たカメラ(版 0.0.5)ではキャラの背を伸ばす:傾き 1 で 1 + TILT_HK 倍(設計書 1.5。立て札は縦に縮まないので / sy は無い)
+const TILT_HK = 1.5;
 const bossArt = createBoss({ r: BOSS_R }), playerArt = createAlly('player'), tankArt = createAlly('tank');
 let tankGuard = 0, tankGuardT = null; // タンクの構え(0.2 秒で寄せる、7.2 の 4)
 // フィールドの 1 px が画面の何ドットか(7.2 の 7。Node の確かめ道具では getTransform が値を返さないので 1)
@@ -288,6 +292,12 @@ const fitZoom = () => Math.min(VIEW.w / FIELD.w, VIEW.h / FIELD.h); // フィー
 //  視点の下げ(床の縦を sy に縮める。プレイヤーの映る高さは変えない)とカメラの寄せ(ズーム + ボスの方へずらす)を足した物。
 //  座標の変え方はここ 1 か所:{ x, y = 中心, zx = 横の倍率, zy = 縦の倍率, sy = 床の縦の縮み }
 function camR(c = S.cam) {
+  const r = camRFlat(c);
+  if (S && c === S.cam && S.tc && cameraOn()) r.tc = S.tc; // 寝たカメラ(版 0.0.5)の間は遠近の写し(tcProj)を付ける
+  return r;
+}
+// 平らな(真上から見る)カメラ。寝たカメラはこれを土台に、プレイヤーの映る所と大きさを合わせて作る(makeTilt)
+function camRFlat(c = S.cam) {
   if (!S || c !== S.cam || !cameraOn()) return { x: c.x, y: c.y, zx: c.zoom, zy: c.zoom, sy: 1 }; // カメラ固定では下げ・寄せを足さない(1.4。レビュー 1)
   const d = S.lowD || 0, sy = 1 - d, pu = S.punchNow || { z: 0, ox: 0, oy: 0 };
   const z = c.zoom * (1 + 0.27 * d) * (1 + pu.z), py = S.player.y;
@@ -297,7 +307,10 @@ function camR(c = S.cam) {
 }
 const camSy = () => (S ? 1 - (S.lowD || 0) : 1); // 画面の縦の倍率(床の縦の縮み)
 // フィールドの座標 → 窓の座標(ARENA の左上が 0)
-function toScreen(x, y, r = camR()) { return { x: VIEW.w / 2 + (x - r.x) * r.zx, y: VIEW.h / 2 + (y - r.y) * r.zy }; }
+function toScreen(x, y, r = camR()) {
+  if (r.tc) { const q = tcProj(r.tc, x, y); return q.ok ? q : tcBehind(r.tc, x, y); } // カメラの後ろの点は、自キャラから見たフィールドの向きのずっと先
+  return { x: VIEW.w / 2 + (x - r.x) * r.zx, y: VIEW.h / 2 + (y - r.y) * r.zy };
+}
 let TEXT_SY = 1; // カメラの中の文字は縮めない(1.4):文字を描く時だけその点を中心に縦を 1 / sy 倍に戻す
 function camApply() {
   const r = camR();
@@ -305,7 +318,65 @@ function camApply() {
   viewScale *= r.zx; // 文字の最小の大きさ(minPx)もズームの分
 }
 // 画面に映るフィールドの範囲 { x0, y0, x1, y1 }(描く時のカメラ)
-function camView(c = S.cam) { const r = camR(c), hw = VIEW.w / 2 / r.zx, hh = VIEW.h / 2 / r.zy; return { x0: r.x - hw, y0: r.y - hh, x1: r.x + hw, y1: r.y + hh }; }
+function camView(c = S.cam) { const r = camR(c); if (r.tc) return tcView(r.tc); const hw = VIEW.w / 2 / r.zx, hh = VIEW.h / 2 / r.zy; return { x0: r.x - hw, y0: r.y - hh, x1: r.x + hw, y1: r.y + hh }; }
+// ---------- 寝たカメラ(版 0.0.5、N-21、設計書 1.2〜1.5)----------
+// ピンホールのカメラ。いつも北(画面の上 = フィールドの上)を向き、横には回らない。傾き d(0〜1)で下を向く角 φ = 90° −(90° − φ1)× d。
+// 自キャラの足元を、平らなカメラ(camRFlat)と同じ画面の所・同じ大きさに写す(回る中心 = 足元)。d = 0 は真上から = 今の描き方と同じ写り。
+// 座標:X 右・Y 南(画面の下)・Z 上。前 fwd = (0, −cosφ, −sinφ)、上 up = (0, −sinφ, cosφ)、右 = (1, 0, 0)
+function makeTilt(d) {
+  const r = camRFlat(S.cam), P = S.player;
+  const f = VIEW.h / 2 / Math.tan(CONFIG.tiltFov * Math.PI / 360), cx = VIEW.w / 2, cy = VIEW.h / 2;
+  const phi1 = Math.atan((0.5 - CONFIG.horizon) * VIEW.h / f); // d = 1 で水平線が窓の上から horizon の所に来る角
+  const phi = Math.PI / 2 - (Math.PI / 2 - phi1) * d, sn = Math.sin(phi), cs = Math.cos(phi);
+  const ax = cx + (P.x - r.x) * r.zx, ay = cy + (P.y - r.y) * r.zy, Dp = f / r.zx; // 足元の画面の所と奥行き(奥行き f / zoom で大きさが今と同じ)
+  const u = (ax - cx) / f * Dp, w = (ay - cy) / f * Dp;
+  const C = { x: P.x - u, y: P.y - (-Dp * cs + w * sn), z: Dp * sn + w * cs };
+  if (!(C.z > 1e-6) || ![f, sn, cs, C.x, C.y, C.z].every(Number.isFinite)) return null; // 足元が水平線より上に来る(寄せで窓の上へ出た等)時は寝かせない
+  return { d, f, cx, cy, sn, cs, C, h: C.z, Dp, ax, ay, zoom: r.zx, near: Dp * 0.05, yh: cs > 1e-9 ? cy - f * sn / cs : -Infinity };
+}
+// 床の点 (X, Y) を窓の座標へ。k = その点の横の倍率(立て札の大きさ)、ky = 縦の倍率(床の縮み)。ok = カメラの前
+function tcProj(T, X, Y) {
+  const dy = Y - T.C.y, depth = -dy * T.cs + T.h * T.sn;
+  if (!(depth > T.near)) return { x: NaN, y: NaN, k: 0, ky: 0, ok: false };
+  return { x: T.cx + T.f * (X - T.C.x) / depth, y: T.cy + T.f * (dy * T.sn + T.h * T.cs) / depth, k: T.f / depth, ky: T.f * T.h / (depth * depth), ok: true };
+}
+const tcDepth = (T, Y) => -(Y - T.C.y) * T.cs + T.h * T.sn;
+// 窓の y の行に写る床の Y(水平線より上は -Infinity)
+function tcRowY(T, sy) { const m = (sy - T.cy) / T.f, den = T.sn + m * T.cs; return den > 1e-9 ? T.C.y + T.h * (m * T.sn - T.cs) / den : -Infinity; }
+// カメラの後ろの点:自キャラの足元から見たフィールドの向きに、窓のずっと外の点を返す(画面の外の三角の向き用、設計書 1.5)
+function tcBehind(T, X, Y) { const dx = X - S.player.x, dy = Y - S.player.y, l = Math.hypot(dx, dy) || 1; return { x: T.ax + dx / l * 1e4, y: T.ay + dy / l * 1e4, k: 0, ky: 0, ok: false }; }
+// 見えるフィールドの範囲(台形を囲む四角)。tilt = 画面の座標で比べる印(tcBoxOnScreen)
+function tcView(T) {
+  const yb = VIEW.h, yt = Math.max(0, T.yh + 2), Yn = tcRowY(T, yb), Yf = Math.max(tcRowY(T, yt), -4 * FIELD.h);
+  const kn = T.f / tcDepth(T, Yn), kf = T.f / tcDepth(T, Yf), xs = (k) => [T.C.x - T.cx / k, T.C.x + (VIEW.w - T.cx) / k];
+  const [a0, a1] = xs(kn), [b0, b1] = xs(kf);
+  return { x0: Math.min(a0, b0), x1: Math.max(a1, b1), y0: Yf, y1: Yn, tilt: T };
+}
+// 床の四角 b が窓に入るか(カメラの前の所だけを写して、囲む四角で比べる)
+function tcBoxOnScreen(T, b) {
+  const yMax = T.C.y + (T.h * T.sn - T.near) / T.cs; // これより南はカメラの後ろ
+  const y0 = b.y0, y1 = Math.min(b.y1, T.cs > 1e-9 ? yMax : Infinity);
+  if (!(y1 > y0)) return false;
+  let x0 = Infinity, x1 = -Infinity, s0 = Infinity, s1 = -Infinity;
+  for (const [X, Y] of [[b.x0, y0], [b.x1, y0], [b.x0, y1], [b.x1, y1]]) { const q = tcProj(T, X, Y); if (!q.ok) continue; x0 = Math.min(x0, q.x); x1 = Math.max(x1, q.x); s0 = Math.min(s0, q.y); s1 = Math.max(s1, q.y); }
+  return x1 > 0 && x0 < VIEW.w && s1 > 0 && s0 < VIEW.h;
+}
+// 四角が見えるか(寝たカメラでは画面の座標で)
+const inView = (b, view) => (view.tilt ? tcBoxOnScreen(view.tilt, b) : boxHit(b, view));
+// 立つ物の足元 (fx, fy) からずれた点 (x, y) の窓の座標(立て札:足元の倍率でそのまま)
+function toScreenStand(x, y, fx, fy, r = camR()) {
+  if (!r.tc) return toScreen(x, y, r);
+  const q = tcProj(r.tc, fx, fy); if (!q.ok) return tcBehind(r.tc, fx, fy);
+  return { x: q.x + (x - fx) * q.k, y: q.y + (y - fy) * q.k, k: q.k };
+}
+// 立て札:足元 (x, y) を写した所に、その近さの大きさで fn() を描く(fn はフィールドの座標で描く)
+let TILT = null; // drawArena の間の寝たカメラ(null = 平らなカメラ)
+function standAt(x, y, fn) {
+  if (!TILT) { fn(); return; }
+  const q = tcProj(TILT, x, y); if (!q.ok) return;
+  const vs = viewScale; g.save(); g.translate(q.x, q.y); g.scale(q.k, q.k); g.translate(-x, -y); viewScale = vs * q.k;
+  try { fn(); } finally { g.restore(); viewScale = vs; }
+}
 function camClamp(c, py = S?.player?.y) {
   const hw = VIEW.w / 2 / c.zoom, hh = VIEW.h / 2 / c.zoom;
   c.x = hw * 2 >= FIELD.w ? FIELD.w / 2 : Math.max(hw, Math.min(FIELD.w - hw, c.x));
@@ -327,7 +398,7 @@ function ringGapPx(c = S.cam, py = S.player.y) { const r = camR(c); return (VIEW
 function shadowCenter(a) { const ang = Math.atan2(TANK_POS.y - BOSS_POS.y, TANK_POS.x - BOSS_POS.x), L = a.def.length / 2; return { x: TANK_POS.x + Math.cos(ang) * L, y: TANK_POS.y + Math.sin(ang) * L }; }
 function updateCamera(dt, t) {
   const c = S.cam, p = S.player, mob = MOBILE.on;
-  if (!cameraOn()) { c.zoom = fitZoom(); c.x = FIELD.w / 2; c.y = FIELD.h / 2; S.lowD = 0; S.punch = null; S.punchNow = null; return; } // 途中で固定に替えた時も下げ・寄せを残さない(レビュー 1)
+  if (!cameraOn()) { c.zoom = fitZoom(); c.x = FIELD.w / 2; c.y = FIELD.h / 2; S.lowD = 0; S.tiltD = 0; S.tc = null; S.punch = null; S.punchNow = null; return; } // 途中で固定に替えた時も下げ・寄せを残さない(レビュー 1)
   const live = S.attacks.filter((a) => !a.done && t >= a.teleTime && a.geo);
   const shadow = live.find((a) => a.def.shape === 'tankshadow');
   const big = !shadow && live.find((a) => bigSafePoint(a)); // 大移動の予兆の間も大技と同じに(camera 2 章、D160)
@@ -391,7 +462,7 @@ function bossFitOn(live, frozen) { return CONFIG.bossFit != null && lowCam() && 
 // 視点の下げ(N-14)と寄せ(3.4)を進める。bigTele = 大技・大移動の予兆の間(安全な所を見せている間、D162)
 function updateCamFx(dt, t, bigTele) {
   // 視点の下げ:押している間 d = low × smoothstep(h / lowsec)。離したら時定数 0.25 秒で 0 へ。カメラ固定では 0、揺れを減らす設定では半分。大技の予兆の間は新しく下げない(下がった分は保つ)
-  const low = cameraOn() ? (CONFIG.lowView || 0) * (REDUCED_MOTION ? 0.5 : 1) : 0;
+  const low = cameraOn() && CONFIG.tiltOff ? (CONFIG.lowView || 0) * (REDUCED_MOTION ? 0.5 : 1) : 0; // 版 0.0.5 は寝たカメラに置き換えた。?tilt=off の時だけ前の下げ
   const ch = S.charging;
   let want = 0;
   if (low > 0 && ch) { const u = Math.min(1, Math.max(0, (t - ch.start) / (CONFIG.lowSec || 1.2))); want = low * u * u * (3 - 2 * u); }
@@ -399,6 +470,15 @@ function updateCamFx(dt, t, bigTele) {
   if (want >= d0) S.lowD = bigTele ? d0 : want;
   else S.lowD = ch && bigTele ? d0 : want + (d0 - want) * Math.exp(-dt / 0.25);
   if (S.lowD < 1e-4) S.lowD = 0;
+  // 寝たカメラ(N-21、設計書 1.3):押している間 d = tilt × smoothstep(h / tiltsec)。離したら時定数 0.25 秒で 0 へ(1 秒で 0.02 未満、1.6 の 5)。
+  //  カメラ固定では 0、揺れを減らす設定では上限が半分。大技・大移動の予兆の間は新しく傾けない(傾いた分は保つ)
+  const tmax = cameraOn() && !CONFIG.tiltOff ? (CONFIG.tilt || 0) * (REDUCED_MOTION ? 0.5 : 1) : 0;
+  let tw = 0;
+  if (tmax > 0 && ch) { const u = Math.min(1, Math.max(0, (t - ch.start) / (CONFIG.tiltSec || 1.2))); tw = tmax * u * u * (3 - 2 * u); }
+  const e0 = S.tiltD || 0;
+  if (tw >= e0) S.tiltD = bigTele ? e0 : tw;
+  else S.tiltD = ch && bigTele ? e0 : tw + (e0 - tw) * Math.exp(-dt / 0.25);
+  if (!(S.tiltD >= 1e-3)) S.tiltD = 0; // NaN も 0 に
   // 寄せ:k は立ち上がりで 0 → 1、戻りで 1 → 0(どちらも ease-out)
   const pu = S.punch;
   let pk = 0;
@@ -410,6 +490,7 @@ function updateCamFx(dt, t, bigTele) {
   const lim = 0.02 * VIEW.w * 60 * Math.max(dt, 1e-3) / c.zoom, mv = Math.hypot(want2.ox - prev.ox, want2.oy - prev.oy) + Math.abs(want2.z - prev.z) * VIEW.w / 2 / c.zoom;
   const kk = mv > lim ? lim / mv : 1;
   S.punchNow = { z: prev.z + (want2.z - prev.z) * kk, ox: prev.ox + (want2.ox - prev.ox) * kk, oy: prev.oy + (want2.oy - prev.oy) * kk };
+  S.tc = S.tiltD > 0 ? makeTilt(S.tiltD) : null; // 傾き 0 は今の描き方の道(設計書 1.5)
   // 描く時のカメラの 1 フレームの動き(1/60 秒あたりの画面の px。確かめ用)
   const r = camR(), q = toScreen(S.player.x, S.player.y, r), pq = c.prevScr;
   if (pq && dt > 0) { const st = Math.hypot(q.x - pq.x, q.y - pq.y) * (1 / 60) / dt; if (st > (c.maxStepR || 0) && Math.hypot(S.player.x - c.prevP.x, S.player.y - c.prevP.y) < 1e-6) c.maxStepR = st; }
@@ -587,7 +668,7 @@ function shapeBox(a) {
 const boxHit = (a, b) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
 // 予兆が画面の中か('screen')、縁の三角で知らせるか('tri')、どちらでもないか('none' = 当たりえないので出さない)
 function telegraphCue(a, view = camView()) {
-  if (boxHit(shapeBox(a), view)) return 'screen';
+  if (inView(shapeBox(a), view)) return 'screen';
   const broad = ['rect', 'cross', 'donut'].includes(a.geo.shape) || !!a.seq;
   const b = shapeBox(a), p = S.player;
   const dx = Math.max(b.x0 - p.x, 0, p.x - b.x1), dy = Math.max(b.y0 - p.y, 0, p.y - b.y1);
@@ -618,11 +699,11 @@ function drawOffscreenCues(t, beat, pulse) {
     if (!a.geo || a.done || t < a.teleTime) continue;
     if (a.def.shape === 'tankshadow') {
       const sc = shadowCenter(a), sv = { x0: sc.x - 40, y0: sc.y - 40, x1: sc.x + 40, y1: sc.y + 40 };
-      if (!boxHit(sv, view)) { const q = toScr(sc.x, sc.y), dx = q.x - VIEW.w / 2, dy = q.y - VIEW.h / 2, e = edgePoint(dx, dy, 18); triangle(e.x, e.y, Math.atan2(dy, dx), minPx(18, 14), C.ally, '#ffffff'); cueAll.push(e); }
+      if (!inView(sv, view)) { const q = toScr(sc.x, sc.y), dx = q.x - VIEW.w / 2, dy = q.y - VIEW.h / 2, e = edgePoint(dx, dy, 18); triangle(e.x, e.y, Math.atan2(dy, dx), minPx(18, 14), C.ally, '#ffffff'); cueAll.push(e); }
       continue;
     }
     const bsp = bigSafePoint(a);
-    if (bsp && !boxHit({ x0: bsp.x - 40, y0: bsp.y - 40, x1: bsp.x + 40, y1: bsp.y + 40 }, view)) { const q = toScr(bsp.x, bsp.y), dx0 = q.x - VIEW.w / 2, dy0 = q.y - VIEW.h / 2, e0 = edgePoint(dx0, dy0, 18); triangle(e0.x, e0.y, Math.atan2(dy0, dx0), minPx(18, 14), C.ally, '#ffffff'); cueSpots.push(e0); cueAll.push(e0); } // 安全な所が画面の外ならシアンの三角
+    if (bsp && !inView({ x0: bsp.x - 40, y0: bsp.y - 40, x1: bsp.x + 40, y1: bsp.y + 40 }, view)) { const q = toScr(bsp.x, bsp.y), dx0 = q.x - VIEW.w / 2, dy0 = q.y - VIEW.h / 2, e0 = edgePoint(dx0, dy0, 18); triangle(e0.x, e0.y, Math.atan2(dy0, dx0), minPx(18, 14), C.ally, '#ffffff'); cueSpots.push(e0); cueAll.push(e0); } // 安全な所が画面の外ならシアンの三角
     if (telegraphCue(a, view) !== 'tri') continue;
     const b = shapeBox(a), q = toScr((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2), dx = q.x - VIEW.w / 2, dy = q.y - VIEW.h / 2, e = edgePoint(dx, dy, 18);
     triangle(e.x, e.y, Math.atan2(dy, dx), minPx(16, 12), C.warn, null); cueSpots.push(e); cueAll.push(e);
@@ -635,7 +716,7 @@ function drawOffscreenCues(t, beat, pulse) {
   const target = inside ? 0 : 1, last = c.bossAt ?? performance.now() / 1000, now = performance.now() / 1000;
   c.bossK += (target - c.bossK) * Math.min(1, (now - last) / 0.2 * 2.5); c.bossAt = now;
   const k = Math.max(0, Math.min(1, c.bossK)), bs = toScr(BOSS_POS.x, BOSS_POS.y);
-  const head = { x: bs.x, y: bs.y - (BOSS_R * bossK() + 36) * rc.zy }, dx = bs.x - VIEW.w / 2, dy = bs.y - VIEW.h / 2, edge = edgePoint(dx || 0.001, dy, 24 + 14);
+  const head = { x: bs.x, y: bs.y - (rc.tc ? (BOSS_R * bossK() * (1 + TILT_HK * rc.tc.d) + 36) * (bs.k || 0) : (BOSS_R * bossK() + 36) * rc.zy) }, dx = bs.x - VIEW.w / 2, dy = bs.y - VIEW.h / 2, edge = edgePoint(dx || 0.001, dy, 24 + 14);
   const x = head.x + (edge.x - head.x) * k, y = head.y + (edge.y - head.y) * k;
   const angIn = Math.PI / 2, angOut = Math.atan2(dy, dx), ang = angIn + Math.atan2(Math.sin(angOut - angIn), Math.cos(angOut - angIn)) * k;
   const size = minPx(18 + 10 * k, 18 + 10 * k) * (1 + 0.08 * pulse * k);
@@ -2549,7 +2630,7 @@ function drawPortrait(now) {
   g.save(); place(ARENA.x, ARENA.y, F.x, F.y, M.s); g.translate(ARENA.x, ARENA.y); g.beginPath(); g.rect(0, 0, VIEW.w, VIEW.h); g.clip();
   drawOffscreenCues(S.t, beatAt(S.t), beatPulse(S.t));
   g.restore(); viewScale = 1;
-  { const bb = bossArtBox(), a0 = toScreen(bb.x0, bb.y0), a1 = toScreen(bb.x1, bb.y1); const x0 = F.x + a0.x * M.s, x1 = F.x + a1.x * M.s, y0 = F.y + a0.y * M.s, y1 = F.y + a1.y * M.s;
+  { const bb = bossArtBox(), a0 = toScreenStand(bb.x0, bb.y0, BOSS_POS.x, BOSS_POS.y), a1 = toScreenStand(bb.x1, bb.y1, BOSS_POS.x, BOSS_POS.y); const x0 = F.x + a0.x * M.s, x1 = F.x + a1.x * M.s, y0 = F.y + a0.y * M.s, y1 = F.y + a1.y * M.s;
     M.bossTop = x1 > F.x && x0 < F.x + F.w && y1 > F.y && y0 < F.y + PORTRAIT.topInset + 20; } // ボスの絵が上の HUD に重なるか
   M.topCue = cueAll.some((q) => { const cx = F.x + q.x * M.s, cy = F.y + q.y * M.s; return cy < F.y + PORTRAIT.topInset + 20 || (cx < P.mult.x + 170 * P.mult.k && cy < H0.y + H0.h); });
   // HP・MP の帯
@@ -2736,7 +2817,13 @@ function drawNoticeCount(x, y) {
 const RULE_LINE = 'ノーツの上で押すとコンボが続き、レモン色の棒(アクセント)で倍率が上がる。ノーツ外で押すとコンボが切れ、増えすぎると倍率が下がる'; // ◆ は D180 で棒になった(T29c)
 // ノーツ外の理由(ui 3、D119)
 const OFF_REASON = { early: '早い', late: '遅い', double: '2度押し', rest: '休み' };
-function drawTitle(now) { drawTitleBody(now); drawUnlockFx(now); }
+function drawTitle(now) { drawTitleBody(now); drawVersionTag(); drawUnlockFx(now); }
+// 版の番号(N-20、設計書 2 章):タイトルの右下に小さく。譜面の警告の件数が出る時はその上。縦は見える範囲(FIT_P.title)の右下
+function drawVersionTag() {
+  const R = FIT_P.title, x = MOBILE.portrait ? R.cx + R.w / 2 - 10 : W - 12, y0 = MOBILE.portrait ? R.cy + R.h / 2 - 10 : H - 12;
+  const y = y0 - (warnCount() && !MOBILE.portrait ? 18 : 0);
+  smallText(`v${GAME_VERSION}`, x, y, C.sub, minPx(12, 12), 'right', 'bold');
+}
 function drawTitleBody(now) {
   // 120BPM で脈動する床
   const pulse = Math.exp(-((now * 2) % 1) * 5);
@@ -2880,45 +2967,35 @@ function drawParty() {
   });
 }
 
-function drawArena() {
-  const t = S.t < (S.fieldHoldUntil ?? -Infinity) ? S.fieldHoldT : S.t, beat = beatAt(t), pulse = beatPulse(t); // ヒットストップの間はフィールドの時刻を止める(D224)
-  const sec = inSection(t), chg = inCharge(t);
-  breakFxTick();
-  const [sx, sy] = fx.shakeOffset(), [zx, zy] = zoneShakeOffset(t, Math.max(0, t - (S.zoneShakeT ?? t))); S.zoneShakeT = t; // 区域の揺れ(D218)
-  const [kx, ky] = breakKickOffset(); // 撃破の向き付きの揺れ(3.5)
-  g.save();
-  g.translate(ARENA.x + sx + zx + kx, ARENA.y + sy + zy + ky);
-  g.beginPath(); g.rect(0, 0, VIEW.w, VIEW.h); g.clip();
-  g.fillStyle = '#03040a'; g.fillRect(0, 0, VIEW.w, VIEW.h);
-
-  // 床(カメラの中)
-  const vs0 = viewScale;
-  g.save(); camApply();
+// 床の下地・格子の光(フィールドの座標で描く。平らなカメラと床の板の両方から)
+function drawFloorBase(sec, pulse, tk) {
   if (!drawFill(g, 'arena', 0, 0, FIELD.w, FIELD.h)) g.drawImage(FLOOR, 0, 0);
   if (lowCam()) { g.save(); g.strokeStyle = 'rgba(110,140,220,0.55)'; g.lineWidth = 2 / S.cam.zoom; g.beginPath(); g.moveTo(0, FIELD.h); g.lineTo(FIELD.w, FIELD.h); g.moveTo(0, 0); g.lineTo(FIELD.w, 0); g.stroke(); g.restore(); } // 下と上の端より先は暗いまま、端に細い線(D170・D183)
   g.save(); g.globalCompositeOperation = 'lighter';
   g.globalAlpha = 0.06 + (sec ? 0.3 : 0.16) * pulse; g.drawImage(GRID_GLOW, 0, 0);
   g.restore();
-  const tk = updateTurnK(t);
   if (turnFx() && tk > 0) { g.save(); g.globalCompositeOperation = 'lighter'; g.globalAlpha = tk * ((sec ? 0.45 : 0.3) + (sec ? 0.45 : 0.35) * pulse); g.drawImage(GRID_GLOW, 0, 0); g.restore(); }
-  g.restore(); viewScale = vs0;
-  if (!turnFx()) { if (sec) { g.fillStyle = `rgba(255,61,242,${0.07 + 0.06 * pulse})`; g.fillRect(0, 0, VIEW.w, VIEW.h); } }
+}
+// 番・区間・貯めの色を四角 (x, y, w, h) に重ねる(平らなカメラは窓全体、寝たカメラは床の板と空)
+function drawTints(x, y, w, h, sec, chg, pulse, tk) {
+  if (!turnFx()) { if (sec) { g.fillStyle = `rgba(255,61,242,${0.07 + 0.06 * pulse})`; g.fillRect(x, y, w, h); } }
   else if (tk > 0) {
     // こちらの番:一気に明るく。床の格子がシアンに光って拍ごとに脈打つ、奥にレモン色の光の筋。サビはさらに強く(紫の背景はやめた)
     g.save(); g.globalCompositeOperation = 'lighter';
-    g.globalAlpha = 1; g.fillStyle = `rgba(63,240,255,${(sec ? 0.08 : 0.05) * tk})`; g.fillRect(0, 0, VIEW.w, VIEW.h);
-    const gr = g.createLinearGradient(0, VIEW.h, VIEW.w, 0);
+    g.globalAlpha = 1; g.fillStyle = `rgba(63,240,255,${(sec ? 0.08 : 0.05) * tk})`; g.fillRect(x, y, w, h);
+    const gr = g.createLinearGradient(x, y + h, x + w, y);
     gr.addColorStop(0.3, 'rgba(246,255,122,0)'); gr.addColorStop(0.5, `rgba(246,255,122,${(sec ? 0.16 : 0.08) * tk})`); gr.addColorStop(0.7, 'rgba(246,255,122,0)');
-    g.fillStyle = gr; g.fillRect(0, 0, VIEW.w, VIEW.h);
+    g.fillStyle = gr; g.fillRect(x, y, w, h);
     g.restore();
   } else if (tk < 0) {
     // 敵の番:暗めに、ボスのマゼンタ〜紫を薄く
-    g.fillStyle = `rgba(4,0,12,${0.35 * -tk})`; g.fillRect(0, 0, VIEW.w, VIEW.h);
-    g.fillStyle = `rgba(150,40,200,${0.07 * -tk})`; g.fillRect(0, 0, VIEW.w, VIEW.h);
+    g.fillStyle = `rgba(4,0,12,${0.35 * -tk})`; g.fillRect(x, y, w, h);
+    g.fillStyle = `rgba(150,40,200,${0.07 * -tk})`; g.fillRect(x, y, w, h);
   }
-  if (chg) { g.fillStyle = 'rgba(30,70,200,0.18)'; g.fillRect(0, 0, VIEW.w, VIEW.h); }
-
-  g.save(); camApply(); TEXT_SY = camSy(); // ここから下はフィールドの座標(カメラの中)
+  if (chg) { g.fillStyle = 'rgba(30,70,200,0.18)'; g.fillRect(x, y, w, h); }
+}
+// 予兆の塗りと縁・着弾の光(床に描く物)
+function drawTeleFloor(beat, pulse) {
   // 予兆
   for (const a of S.attacks) {
     if (!a.geo || a.done) continue;
@@ -2932,11 +3009,140 @@ function drawArena() {
       drawShape(a, `rgba(255,${Math.round(150 + 100 * k)},${Math.round(80 + 170 * k)},${0.75 * k})`, null, 1);
     }
   }
+}
+// ---------- 寝たカメラの床・空・霧(版 0.0.5、設計書 1.2・1.4)----------
+// 床に描く物を画面の外の板(BOARD)に真上から描き、窓の横の細い帯ごとに、遠いほど小さく写す(案 A)
+const TILT_M = 300; // 板はフィールドの外もこの幅まで(その先は霧の色)
+const TILT_PX = 2.4e6; // 板の画素の数の上限(重さの上限)
+const TILT_STRIP_ERR = 0.012; // 1 本の帯の中の奥行きの変わりの上限(帯を細くする目安)
+const TILT_FOG = [36, 19, 56]; // 遠い床の霧の色
+const TILT_SKY = ['#03040a', '#140a2c', '#4a1a6e', '#b0389c']; // 空:上は今の背景の黒紺、水平線の近くは明るい紫〜マゼンタ
+let BOARD = null, BOARD_G = null, BOARD_PAT = null;
+// フィールドの外の暗い床の格子(FLOOR の格子と同じ間隔・色)
+function boardPattern() {
+  if (BOARD_PAT !== null) return BOARD_PAT;
+  const tile = offscreen(100, 100, (x) => {
+    x.fillStyle = '#05070f'; x.fillRect(0, 0, 100, 100);
+    x.strokeStyle = 'rgba(60,90,170,0.12)'; x.lineWidth = 1;
+    for (let i = 0; i < 100; i += 25) { x.beginPath(); x.moveTo(i + 0.5, 0); x.lineTo(i + 0.5, 100); x.stroke(); x.beginPath(); x.moveTo(0, i + 0.5); x.lineTo(100, i + 0.5); x.stroke(); }
+    x.strokeStyle = 'rgba(70,110,220,0.28)';
+    x.beginPath(); x.moveTo(0.5, 0); x.lineTo(0.5, 100); x.moveTo(0, 0.5); x.lineTo(100, 0.5); x.stroke();
+  });
+  BOARD_PAT = BOARD_G.createPattern?.(tile, 'repeat') || '#05070f';
+  return BOARD_PAT;
+}
+function drawTiltFloor(T, t, beat, sec, chg, pulse, tk) {
+  const { f, cx, C } = T, yh = T.yh, yTop = Math.max(0, yh + 3); // 水平線のすぐ下の帯は描かない(霧の色)
+  if (yh > 0) { // 空
+    const gr = g.createLinearGradient(0, 0, 0, yh);
+    gr.addColorStop(0, TILT_SKY[0]); gr.addColorStop(0.45, TILT_SKY[1]); gr.addColorStop(0.82, TILT_SKY[2]); gr.addColorStop(1, TILT_SKY[3]);
+    g.fillStyle = gr; g.fillRect(0, 0, VIEW.w, Math.min(VIEW.h, yh + 1));
+    drawTints(0, 0, VIEW.w, Math.min(VIEW.h, yh), sec, chg, pulse, tk); // 番の色は空にも薄く
+  }
+  if (yTop >= VIEW.h) return;
+  const fogC = `rgb(${TILT_FOG.join(',')})`;
+  g.fillStyle = fogC; g.fillRect(0, Math.max(0, yh), VIEW.w, VIEW.h - Math.max(0, yh));
+  // 板の範囲(見える床 ∩ フィールド ± TILT_M)と細かさ
+  const Yn = tcRowY(T, VIEW.h), Yf = tcRowY(T, yTop);
+  const by0 = Math.max(Yf, -TILT_M), by1 = Math.min(Yn + 2, FIELD.h + TILT_M);
+  const kf = f / tcDepth(T, by0), bx0 = Math.max(C.x - cx / kf, -TILT_M), bx1 = Math.min(C.x + (VIEW.w - cx) / kf, FIELD.w + TILT_M);
+  if (by1 > by0 && bx1 > bx0 && Number.isFinite(by0 + by1 + bx0 + bx1)) {
+    const bwF = bx1 - bx0, bhF = by1 - by0, kn = f / tcDepth(T, by1);
+    const bs = Math.min(1.5, Math.max(0.35, kn * artPx()), 2048 / bwF, 2048 / bhF, Math.sqrt(TILT_PX / (bwF * bhF)));
+    const bw = Math.ceil(bwF * bs), bh = Math.ceil(bhF * bs);
+    if (!BOARD) { BOARD = document.createElement('canvas'); BOARD.width = BOARD.height = 0; BOARD_G = BOARD.getContext('2d'); }
+    if (BOARD.width < bw || BOARD.height < bh) { BOARD.width = Math.min(2048, Math.max(BOARD.width, Math.ceil(bw / 256) * 256)); BOARD.height = Math.min(2048, Math.max(BOARD.height, Math.ceil(bh / 256) * 256)); BOARD_PAT = null; }
+    const bg = BOARD_G;
+    bg.setTransform(bs, 0, 0, bs, -bx0 * bs, -by0 * bs); bg.globalAlpha = 1; bg.globalCompositeOperation = 'source-over';
+    bg.fillStyle = boardPattern(); bg.fillRect(bx0, by0, bwF, bhF);
+    const g0 = g, vs = viewScale; g = bg; viewScale = bs;
+    try { // 床の板:下地・格子・番の色・予兆・着弾・足元の輪(今の描き方の関数をそのまま)
+      drawFloorBase(sec, pulse, tk);
+      drawTints(bx0, by0, bwF, bhF, sec, chg, pulse, tk);
+      drawTeleFloor(beat, pulse);
+      drawPlayer(t, pulse, chg, 'floor');
+    } finally { g = g0; viewScale = vs; }
+    // 窓の下から上へ、横の帯ごとに写す。帯の中で奥行きが TILT_STRIP_ERR より変わらない細さ(1〜8 px)。継ぎ目が出ないよう 1 px 重ねる
+    let y1 = VIEW.h, n = 0;
+    while (y1 > yTop && n++ < 800) {
+      const Y1 = tcRowY(T, y1), dep1 = tcDepth(T, Y1), kyv = f * T.h / (dep1 * dep1);
+      const hs = Math.min(8, Math.max(1, TILT_STRIP_ERR * dep1 / Math.max(T.cs, 1e-6) * kyv));
+      const y0 = Math.max(yTop, y1 - hs), Y0 = tcRowY(T, y0), Ya = Math.max(Y0, by0), Yb = Math.min(Y1, by1);
+      if (Yb > Ya) {
+        const ya = tcProj(T, C.x, Ya).y, yb = tcProj(T, C.x, Yb).y, kx = f / tcDepth(T, (Ya + Yb) / 2);
+        const Xl = Math.max(bx0, C.x - cx / kx), Xr = Math.min(bx1, C.x + (VIEW.w - cx) / kx);
+        if (Xr > Xl) g.drawImage(BOARD, (Xl - bx0) * bs, (Ya - by0) * bs, (Xr - Xl) * bs, (Yb - Ya) * bs, cx + kx * (Xl - C.x), ya - 0.5, kx * (Xr - Xl), yb - ya + 1);
+      }
+      if (Y0 <= by0) break;
+      y1 = y0;
+    }
+    S.tiltStrips = n; // 確かめ用(帯の数)
+  }
+  // 霧:フィールドの上の端の先から水平線へ濃く(フィールドの中は薄くしない。遠い予兆を隠さない)
+  if (T.cs > 1e-4) {
+    const fogA = Math.max(tcDepth(T, -20), T.Dp * 1.3), fogB = Math.max(tcDepth(T, -TILT_M), fogA * 1.3);
+    const yAt = (D) => tcProj(T, C.x, C.y + (T.h * T.sn - D) / T.cs).y;
+    const yA = Math.min(VIEW.h, yAt(fogA)), yB = Math.max(yh, yAt(fogB)), top = Math.max(0, yh);
+    if (yA > top && yA > yB) {
+      const gr = g.createLinearGradient(0, yB, 0, yA);
+      for (let i = 0; i <= 4; i++) { const u = i / 4; gr.addColorStop(u, `rgba(${TILT_FOG.join(',')},${(1 - u) * (1 - u)})`); }
+      g.fillStyle = gr; g.fillRect(0, top, VIEW.w, yA - top);
+    }
+  }
+  if (yh > 0 && yh < VIEW.h) { g.save(); g.globalCompositeOperation = 'lighter'; g.fillStyle = 'rgba(255,90,200,0.45)'; g.fillRect(0, yh - 1, VIEW.w, 2); g.restore(); } // 水平線の光の線
+}
+// ダメージの数字(寝たカメラ):出る所を写して、窓の座標で端に寄せる。ボスが外の時はボスの向きの端(D247)
+function drawPopupsTilt(T, t, bossIn) {
+  const vs = viewScale, r = { tc: T };
+  let anc = null;
+  if (!bossIn && S.popups.some((q) => q.boss)) { const b = toScreen(BOSS_POS.x, BOSS_POS.y, r); anc = edgePoint((b.x - VIEW.w / 2) || 0.001, b.y - VIEW.h / 2, 24 + 14 + 56); }
+  const top = MOBILE.on && MOBILE.portrait ? Math.max(30, (PORTRAIT.topInset + 60) / MOBILE.s) : 30;
+  for (const q of S.popups) {
+    const k = Math.max(0, (t - q.at) / 0.8);
+    let x, y, sc;
+    if (q.boss && anc) { sc = T.zoom; x = anc.x + (q.x - BOSS_POS.x) * 0.6 * sc; y = anc.y + (q.y - (BOSS_POS.y - 50)) * 0.6 * sc - k * 34 * sc; }
+    else {
+      const p = q.boss ? toScreenStand(q.x, q.y, BOSS_POS.x, BOSS_POS.y, r) : toScreen(q.x, q.y, r); // ボスの数字はボスの立て札の上
+      if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+      sc = Math.max(p.k || 0, T.zoom * 0.8); x = p.x; y = p.y - k * 34 * sc;
+    }
+    x = Math.max(45, Math.min(VIEW.w - 45, x)); y = Math.max(top, Math.min(VIEW.h - 30, y));
+    g.save(); g.translate(x, y); g.scale(sc, sc); viewScale = vs * sc;
+    g.globalAlpha = 1 - k;
+    neonText(q.text, 0, 0, q.color, q.size + 8 * Math.max(0, 1 - k * 5));
+    g.restore(); viewScale = vs;
+  }
+}
+function drawArena() {
+  const t = S.t < (S.fieldHoldUntil ?? -Infinity) ? S.fieldHoldT : S.t, beat = beatAt(t), pulse = beatPulse(t); // ヒットストップの間はフィールドの時刻を止める(D224)
+  const sec = inSection(t), chg = inCharge(t);
+  breakFxTick();
+  const [sx, sy] = fx.shakeOffset(), [zx, zy] = zoneShakeOffset(t, Math.max(0, t - (S.zoneShakeT ?? t))); S.zoneShakeT = t; // 区域の揺れ(D218)
+  const [kx, ky] = breakKickOffset(); // 撃破の向き付きの揺れ(3.5)
+  g.save();
+  g.translate(ARENA.x + sx + zx + kx, ARENA.y + sy + zy + ky);
+  g.beginPath(); g.rect(0, 0, VIEW.w, VIEW.h); g.clip();
+  g.fillStyle = '#03040a'; g.fillRect(0, 0, VIEW.w, VIEW.h);
+
+  // 床(カメラの中)
+  const vs0 = viewScale;
+  const TC = S.tc && cameraOn() ? S.tc : null; TILT = TC; // 寝たカメラ(版 0.0.5)。null なら今の描き方のまま
+  const tk = updateTurnK(t);
+  if (TC) drawTiltFloor(TC, t, beat, sec, chg, pulse, tk); // 床・予兆・着弾・足元の輪を板に描いて遠近で写す、空と霧(設計書 1.2・1.4)
+  else {
+  g.save(); camApply();
+  drawFloorBase(sec, pulse, tk);
+  g.restore(); viewScale = vs0;
+  drawTints(0, 0, VIEW.w, VIEW.h, sec, chg, pulse, tk);
+  }
+
+  g.save(); if (!TC) { camApply(); TEXT_SY = camSy(); } // ここから下はフィールドの座標(カメラの中)。寝たカメラでは立て札ごとに standAt
+  if (!TC) drawTeleFloor(beat, pulse);
 
   // 描く順(ui 5):予兆の塗り → 予兆の縁と数字 → タンク・ボス → プレイヤー(一番上)→ 判定の文字
   drawLabels();
   // こちらの番はボスを少し暗く、のけぞり気味に揺らす(殴られている側)
-  { const pk = Math.max(0, S.turnK || 0); g.save(); if (pk > 0) { g.globalAlpha = 1 - 0.25 * pk; g.translate(Math.sin(t * 9) * 3 * pk, -3 * pk); }
+  standAt(BOSS_POS.x, BOSS_POS.y, () => { const pk = Math.max(0, S.turnK || 0); g.save(); if (pk > 0) { g.globalAlpha = 1 - 0.25 * pk; g.translate(Math.sin(t * 9) * 3 * pk, -3 * pk); }
     // 区域の押し:ボスが白く光り、押す向き(プレイヤー → ボス)へ 6 px のけぞってすぐ戻る(D224。酔い対策で半分)
     const lk = Math.max(0, 1 - (S.t - (S.rushHitAt ?? -9)) / 0.12);
     const df = bossDeform(t); // ② つぶれ・弾かれ・傾き(絵だけ。BOSS_POS・予兆の元・当たりは動かさない)
@@ -2946,25 +3152,27 @@ function drawArena() {
     S.bossDev = devPt(BOSS_POS.x, BOSS_POS.y - 20); // 吸い込みの出る所(3.3)
     drawBoss(t, beat, pulse);
     if (lk > 0) glow(g, BOSS_POS.x, BOSS_POS.y, BOSS_R * 2.6 * bossGlowK(), 'rgba(255,255,255,0.95)', 0.8 * lk);
-    g.restore(); }
-  drawTank(t, pulse);
-  fx.drawWorld(g);
-  drawPlayer(t, pulse, chg);
+    g.restore(); });
+  standAt(TANK_POS.x, TANK_POS.y, () => drawTank(t, pulse));
+  fx.drawWorld(g, TC ? (x, y) => tcProj(TC, x, y) : null);
+  if (TC) standAt(S.player.x, S.player.y, () => drawPlayer(t, pulse, chg, 'stand')); // 足元の輪などは床の板に描いた
+  else drawPlayer(t, pulse, chg);
 
   // 判定の文字(ui 3):ACCENT・JUST は倍率の横(drawHud)。プレイヤーの所は足元の小さな文字(刻みの段階・OFF)とリングの光だけ
   const p = S.player;
-  if (S.foot && t - S.foot.at < 0.25 && t >= S.foot.at - 0.05) {
+  if (S.foot && t - S.foot.at < 0.25 && t >= S.foot.at - 0.05) standAt(p.x, p.y, () => {
     const k = Math.max(0, (t - S.foot.at) / 0.25);
     g.globalAlpha = 0.55 * (1 - k);
     smallText(S.foot.text, p.x, p.y + 36, S.foot.color, minPx(10, 10), 'center', 'bold');
     if (S.foot.fs) smallText(S.foot.fs, p.x, p.y + 47, S.foot.fs === 'FAST' ? '#8fd8ff' : '#ffb8a0', 8, 'center', 'bold');
     g.globalAlpha = 1;
-  }
+  });
   // ダメージの数字
   // いつも見える範囲の中に出す。ボスが外の時は、ボスの向きの端(ピンクの三角の内側の横)に寄せる(D247)
   S.popups = S.popups.filter((q) => t - q.at < 0.8);
   const pv = camView(), prc = camR(), pz = prc.zx;
   const bossIn = bossInView(pv); S.bossOutNow = !bossIn;
+  if (TC) drawPopupsTilt(TC, t, bossIn); else {
   let anc = null;
   if (!bossIn && S.popups.some((q) => q.boss)) {
     const dx = (BOSS_POS.x - prc.x) * prc.zx, dy = (BOSS_POS.y - prc.y) * prc.zy, e = edgePoint(dx || 0.001, dy, 24 + 14 + 56); // 三角(縁から 38)より 56 内側
@@ -2979,8 +3187,9 @@ function drawArena() {
     g.globalAlpha = 1 - k;
     neonText(q.text, x, y, q.color, q.size + 8 * Math.max(0, 1 - k * 5));
   }
+  }
   g.globalAlpha = 1;
-  g.restore(); viewScale = vs0; TEXT_SY = 1; // カメラの外へ
+  g.restore(); viewScale = vs0; TEXT_SY = 1; TILT = null; // カメラの外へ
   drawBreakFrame();
   if (!deferCues) drawOffscreenCues(t, beat, pulse); // 画面の外の予兆の三角・ボスの印(camera 3・4 章)。スマホの縦は HUD の後に描く
   for (const l of screenTexts) { g.font = `bold ${l.size}px sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = 5; g.strokeStyle = 'rgba(0,0,0,0.8)'; g.strokeText(l.text, l.x, l.y); g.fillStyle = l.color; g.fillText(l.text, l.x, l.y); }
@@ -3255,10 +3464,11 @@ function drawCue(mode, p, t, beatLen, dim, lockNow) {
   }
 }
 
-function drawPlayer(t, pulse, locked) {
-  const p = S.player, r = CONFIG.playerRadius;
+// part:'all' = 今のまま全部、'floor' = 床に描く物(足元の輪・合図・貯めの輪)、'stand' = 立つ物(! ・光・絵)。寝たカメラ(版 0.0.5)で分けて描く
+function drawPlayer(t, pulse, locked, part = 'all') {
+  const p = S.player, r = CONFIG.playerRadius, fl = part !== 'stand', st = part !== 'floor';
   // 足元の拍リング:4 分で光る。アクセント位置の 1 拍前からレモン色の輪が縮んで、重なった時がアクセント
-  {
+  if (fl) {
     const b = beatAt(t), qp = Math.exp(-(b - Math.floor(b)) * 6);
     const lockNow = accentLocked(t), dim = lockNow ? 0.6 : 1; // アクセント禁止の間はリングを灰色にはっきり(ui 3、N7)
     g.save();
@@ -3277,7 +3487,7 @@ function drawPlayer(t, pulse, locked) {
     if (up > 0) { g.strokeStyle = C.gold; g.globalAlpha = up; g.lineWidth = 4; g.beginPath(); g.arc(p.x, p.y, 24 + 14 * (1 - up), 0, Math.PI * 2); g.stroke(); }
     g.restore();
   }
-  {
+  if (st) {
     const bl = 60 / chart.tempo.bpmAt(Math.max(0, t));
     const cn = (S.counterNotes || []).find((n) => !n.used && n.time - t <= bl && n.time - t > -0.1);
     if (cn) {
@@ -3290,6 +3500,7 @@ function drawPlayer(t, pulse, locked) {
   const hurtK = Math.max(0, 1 - (t - S.lastHurt) / CONFIG.invulnTime);
   const blink = hurtK > 0 && Math.floor(t * 20) % 2 === 0;
   const hop = cueMode() === 'd' ? cueHop(t) : 0; // D 弾むキャラ:絵だけ上下(当たりの位置は動かさない)
+  if (st) {
   if (hop) g.save(), g.translate(0, -hop);
   glow(g, p.x, p.y, 38, blink ? 'rgba(255,64,96,0.9)' : 'rgba(63,240,255,0.8)', 0.35 + 0.25 * pulse);
   g.save(); scaleAt(p.x, p.y, CONFIG.meScale || 1); // 自キャラの絵だけ大きく(N-13、1.2)。当たり・拍リングは今の大きさ
@@ -3297,6 +3508,8 @@ function drawPlayer(t, pulse, locked) {
     atkDir: Math.atan2(BOSS_POS.y - p.y, BOSS_POS.x - p.x), blink, guard: 0, alpha: 1, heightK: charHK() * meStretch(t), pxScale: artPx() });
   g.restore();
   if (hop) g.restore();
+  }
+  if (!fl) return;
   if (locked) {
     g.save(); g.translate(p.x, p.y); g.rotate(t * 2);
     g.setLineDash([6, 6]); g.strokeStyle = C.charge; g.lineWidth = 3;
@@ -3446,8 +3659,7 @@ function labelPoint(a) {
 function drawLabels() {
   layoutLabels();
   g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round';
-  for (const l of labels) {
-    if (l.hidden) continue;
+  const one = (l) => {
     g.font = `bold ${l.tele ? minPx(l.size || 22, 14) : l.size || 22}px sans-serif`;
     g.save(); if (TEXT_SY !== 1) scaleAt(l.x, l.y, 1, 1 / TEXT_SY);
     g.lineWidth = 5; g.strokeStyle = 'rgba(0,0,0,0.8)'; g.strokeText(l.text, l.x, l.y);
@@ -3455,6 +3667,10 @@ function drawLabels() {
     // 重なった予兆:あと何個来るかを数字の横の点で
     for (let i = 0; i < (l.dots || 0); i++) { g.fillStyle = '#ffd0a0'; g.beginPath(); g.arc(l.x + 16 + i * 8, l.y + 6, 3, 0, Math.PI * 2); g.fill(); }
     g.restore();
+  };
+  for (const l of labels) {
+    if (l.hidden) continue;
+    standAt(l.x, l.y, () => one(l)); // 寝たカメラでは数字も立て札(近さの大きさ。minPx で読める大きさは保つ)
   }
   labels.length = 0;
 }

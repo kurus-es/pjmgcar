@@ -323,12 +323,17 @@ function camView(c = S.cam) { const r = camR(c); if (r.tc) return tcView(r.tc); 
 // ピンホールのカメラ。いつも北(画面の上 = フィールドの上)を向き、横には回らない。傾き d(0〜1)で下を向く角 φ = 90° −(90° − φ1)× d。
 // 自キャラの足元を、平らなカメラ(camRFlat)と同じ画面の所・同じ大きさに写す(回る中心 = 足元)。d = 0 は真上から = 今の描き方と同じ写り。
 // 座標:X 右・Y 南(画面の下)・Z 上。前 fwd = (0, −cosφ, −sinφ)、上 up = (0, −sinφ, cosφ)、右 = (1, 0, 0)
+const TILT_FOOT_GAP = 24; // 足元と水平線の間の最小(窓の px)
 function makeTilt(d) {
   const r = camRFlat(S.cam), P = S.player;
   const f = VIEW.h / 2 / Math.tan(CONFIG.tiltFov * Math.PI / 360), cx = VIEW.w / 2, cy = VIEW.h / 2;
   const phi1 = Math.atan((0.5 - CONFIG.horizon) * VIEW.h / f); // d = 1 で水平線が窓の上から horizon の所に来る角
-  const phi = Math.PI / 2 - (Math.PI / 2 - phi1) * d, sn = Math.sin(phi), cs = Math.cos(phi);
   const ax = cx + (P.x - r.x) * r.zx, ay = cy + (P.y - r.y) * r.zy, Dp = f / r.zx; // 足元の画面の所と奥行き(奥行き f / zoom で大きさが今と同じ)
+  // 足元が水平線より TILT_FOOT_GAP px 下に残る一番大きな傾きまでにする(大技の予兆の寄せで足元が窓の上へ行った時も、平ら ↔ 寝たが跳ばずに浅くなる。V005-debug の B)
+  const phiMin = Math.atan((cy - ay + TILT_FOOT_GAP) / f), dMax = (Math.PI / 2 - phiMin) / (Math.PI / 2 - phi1);
+  d = Math.min(d, dMax);
+  if (!(d >= 1e-3)) return null;
+  const phi = Math.PI / 2 - (Math.PI / 2 - phi1) * d, sn = Math.sin(phi), cs = Math.cos(phi);
   const u = (ax - cx) / f * Dp, w = (ay - cy) / f * Dp;
   const C = { x: P.x - u, y: P.y - (-Dp * cs + w * sn), z: Dp * sn + w * cs };
   if (!(C.z > 1e-6) || ![f, sn, cs, C.x, C.y, C.z].every(Number.isFinite)) return null; // 足元が水平線より上に来る(寄せで窓の上へ出た等)時は寝かせない
@@ -3126,6 +3131,7 @@ function drawArena() {
 
   // 床(カメラの中)
   const vs0 = viewScale;
+  if (S.tiltD > 0 && cameraOn()) S.tc = makeTilt(S.tiltD); // 描くたびに今の窓で作り直す(一時停止の間に縦横を替えた時に古い写しで描かない。V005-debug の A)
   const TC = S.tc && cameraOn() ? S.tc : null; TILT = TC; // 寝たカメラ(版 0.0.5)。null なら今の描き方のまま
   const tk = updateTurnK(t);
   if (TC) drawTiltFloor(TC, t, beat, sec, chg, pulse, tk); // 床・予兆・着弾・足元の輪を板に描いて遠近で写す、空と霧(設計書 1.2・1.4)

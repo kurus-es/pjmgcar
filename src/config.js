@@ -72,9 +72,13 @@ export const CONFIG = {
   // 版 0.0.5 の水平線が見えるカメラ(N-21、設計書 1.3・1.7)。押している間だけ寝る。tiltOff で 0.0.4 の床の縦の縮み(lowView)に戻す
   tilt: 1, // 傾きの上限 0〜1(?tilt=0〜1。?tilt=off で tiltOff)
   tiltOff: false,
-  horizon: 0.22, // 傾き 1 の時の水平線の高さ(窓の上からの割合、?horizon=0.05〜0.45)
+  horizon: 0.15, // 傾き 1 の時の水平線の高さ(窓の上からの割合、?horizon=0.05〜0.45)。小さいほど浅く寝る(版 0.0.6 で 0.22 → 0.15、N-28)
   tiltSec: 1.2, // いちばん寝るまでの秒(?tiltsec=0.2〜5)
   tiltFov: 60, // 縦の視野角(度、?tiltfov=30〜100)
+  // 版 0.0.6 の狙う段(N-23、D252):寝た後、ゆっくり敵の方へ寄りながらズームする
+  aim: 1, // 狙う強さの上限 0〜1(?aim=0〜1。0 で 0.0.5 の形)
+  aimZoom: 1.3, // いちばん寄った時の大きさ(?aimzoom=1〜1.8)
+  aimSec: 2.5, // 寄り切るまでの秒(?aimsec=0.5〜6)
   bossFit: 0.86, // 横向きで予兆の無い間、ボスを入れるためにプレイヤーを下げて映してよい一番下の高さ(窓の上からの割合。ふだんは 0.70、D182)。null で切れる(?bossfit=off、N-6)
   // ※ 設計書 1.3 の 0.58 は向きが逆(58 % に上げると上に映る所が狭まりボスが入らない)ので、ねらいに合わせて 0.86(縦と同じ)にした(V004-7 の報告)
   punch: 1, // カメラの寄せの倍率(?punch=0〜2。0 で切れる)
@@ -249,6 +253,9 @@ export function applyV005Params(q) {
   CONFIG.horizon = urlStrict(q, 'horizon', CONFIG.horizon, 0.05, 0.45);
   CONFIG.tiltSec = urlStrict(q, 'tiltsec', CONFIG.tiltSec, 0.2, 5);
   CONFIG.tiltFov = urlStrict(q, 'tiltfov', CONFIG.tiltFov, 30, 100);
+  CONFIG.aim = urlStrict(q, 'aim', CONFIG.aim, 0, 1); // 版 0.0.6(設計書 1.4)
+  CONFIG.aimZoom = urlStrict(q, 'aimzoom', CONFIG.aimZoom, 1, 1.8);
+  CONFIG.aimSec = urlStrict(q, 'aimsec', CONFIG.aimSec, 0.5, 6);
 }
 
 // 手動オフセットは入力の種類ごと(input.md 2 章)。CONFIG.offsetMs は今使っている種類の値(useOffsetOf で切り替える)

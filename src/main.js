@@ -352,7 +352,8 @@ const AIM_EDGE = 24; // 自キャラの足元と頭を窓の縁からこれだ�
 const AIM_FOOT_MAX = 0.86; // 足元はこれより下(窓の上からの割合)へ寄せない
 const AIM_BOSS_Y = 1 / 3; // ボスの立つ点をここ(窓の上からの割合)まで上から下ろしてよい
 const AIM_TELE_ZOOM = 0.1; // 予兆がある間のズームの効きの上限(1.1 倍)
-const AIM_HEAD = 40; // 自キャラの頭の高さ(フィールドの px。寝た分は TILT_HK で伸ばす)
+// 自キャラの頭の高さ(フィールドの px):絵(player.js、19 マス × 1.5 px の背を寝た分 hk 倍 + 足元の 9)× meScale(レビュー V006-9 の指摘 5)
+const aimHead = (hk) => (28.5 * hk + 9) * (CONFIG.meScale || 1);
 function aimFoot(d, a, s, P, f, cx, cy, phi1, ax, ay, Dp) {
   const za = Math.max(0, (CONFIG.aimZoom || 1) - 1) * a, zf = 1 + za * (1 - s) + Math.min(za, AIM_TELE_ZOOM) * s; // 大きさ:焦点を zf 倍
   const ah = a * (1 - 0.5 * s); // 横・縦の寄せ(予兆の間は半分)
@@ -374,7 +375,7 @@ function aimFoot(d, a, s, P, f, cx, cy, phi1, ax, ay, Dp) {
 }
 // 守る事(設計書 1.3 の 1):自キャラの足元と頭が窓の縁から AIM_EDGE 以上内。3(足元と水平線の間)は makeTilt の dMax が守る
 function aimSafe(T) {
-  const k = T.f / T.Dp, hw = 24 * k, head = AIM_HEAD * (1 + TILT_HK * T.d) * k;
+  const k = T.f / T.Dp, hw = 24 * k, head = aimHead(1 + TILT_HK * T.d) * k;
   return T.ax - hw >= AIM_EDGE && T.ax + hw <= VIEW.w - AIM_EDGE && T.ay + 6 * k <= VIEW.h - AIM_EDGE && T.ay - head >= AIM_EDGE;
 }
 // 今の狙う量で寝たカメラを作る。守る事に当たる時は、当たらない一番大きな a に下げる(a に対して続いた値なので、縁でがたつかない)
@@ -3358,7 +3359,7 @@ function tankFadeA(T) {
   const tw = 22 * qt.k, th = 50 * qt.k * hk, tb = { x0: qt.x - tw, x1: qt.x + tw, y0: qt.y - th, y1: qt.y };
   const ov = Math.max(0, Math.min(b.x1, tb.x1) - Math.max(b.x0, tb.x0)) * Math.max(0, Math.min(b.y1, tb.y1) - Math.max(b.y0, tb.y0));
   const fr = ov / ((tb.x1 - tb.x0) * (tb.y1 - tb.y0) || 1);
-  return 1 - 0.55 * Math.min(1, fr * 1.5) * Math.min(1, T.d * 2);
+  return 1 - 0.55 * Math.min(1, fr * 1.5) * Math.min(1, T.d * 2) * Math.min(1, (T.aim || 0) * 2); // 狙う量で効かせる(?aim=0・寝る段だけの間は 0.0.5 と同じ濃さ。レビュー V006-9 の指摘 1)
 }
 function drawTank(t, pulse) {
   const tp = TANK_POS;

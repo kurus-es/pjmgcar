@@ -1,6 +1,6 @@
 // モックの調整値。仕様は docs/spec/combat.md(9 章に一覧)。「仮」の値は触って調整してよい。
 // 画面に出す版の番号(N-20、設計書 2 章)。版を上げる時はこの 1 行だけを替える
-export const GAME_VERSION = '0.0.5';
+export const GAME_VERSION = '0.0.6';
 export const CONFIG = {
   // 判定オフセット(ms)。正の値 = 入力を「遅れて押しがち」とみなして早めに補正する
   // ゲーム中に [ / ] で ±5ms 調整でき、localStorage に保存される
@@ -64,7 +64,7 @@ export const CONFIG = {
   stockOffCoef: 0.5, // 区域の外のストックの攻撃 = 基礎 × これ × 倍率 × 区間(D213 で 0.3、D219 で 0.5 に戻した)
   zoneScale: 0.35,
   // 版 0.0.4 の大きさ(V004-design 1 章)。絵だけ大きくする(当たり・BOSS_R・playerRadius は変えない)
-  bossScale: 1.6, // ボスの絵の倍率(?boss=1.0〜2.2、N-12)
+  bossScale: 2.0, // ボスの絵の倍率(?boss=1.0〜2.2、N-12。版 0.0.6 で 1.6 → 2.0、N-24)
   meScale: 1.4, // 自キャラの絵の倍率(?me=1.0〜2.0、N-13)
   // カメラ(V004-design 1.3・1.4・3.4)
   lowView: 0.15, // アビリティを押している間の視点の下げ(床の縦の縮み)の最大。0 で切れる(?low=0〜0.3、N-14)
@@ -72,9 +72,13 @@ export const CONFIG = {
   // 版 0.0.5 の水平線が見えるカメラ(N-21、設計書 1.3・1.7)。押している間だけ寝る。tiltOff で 0.0.4 の床の縦の縮み(lowView)に戻す
   tilt: 1, // 傾きの上限 0〜1(?tilt=0〜1。?tilt=off で tiltOff)
   tiltOff: false,
-  horizon: 0.22, // 傾き 1 の時の水平線の高さ(窓の上からの割合、?horizon=0.05〜0.45)
+  horizon: 0.15, // 傾き 1 の時の水平線の高さ(窓の上からの割合、?horizon=0.05〜0.45)。小さいほど浅く寝る(版 0.0.6 で 0.22 → 0.15、N-28)
   tiltSec: 1.2, // いちばん寝るまでの秒(?tiltsec=0.2〜5)
   tiltFov: 60, // 縦の視野角(度、?tiltfov=30〜100)
+  // 版 0.0.6 の狙う段(N-23、D252):寝た後、ゆっくり敵の方へ寄りながらズームする
+  aim: 1, // 狙う強さの上限 0〜1(?aim=0〜1。0 で 0.0.5 の形)
+  aimZoom: 1.3, // いちばん寄った時の大きさ(?aimzoom=1〜1.8)
+  aimSec: 2.5, // 寄り切るまでの秒(?aimsec=0.5〜6)
   bossFit: 0.86, // 横向きで予兆の無い間、ボスを入れるためにプレイヤーを下げて映してよい一番下の高さ(窓の上からの割合。ふだんは 0.70、D182)。null で切れる(?bossfit=off、N-6)
   // ※ 設計書 1.3 の 0.58 は向きが逆(58 % に上げると上に映る所が狭まりボスが入らない)ので、ねらいに合わせて 0.86(縦と同じ)にした(V004-7 の報告)
   punch: 1, // カメラの寄せの倍率(?punch=0〜2。0 で切れる)
@@ -249,6 +253,9 @@ export function applyV005Params(q) {
   CONFIG.horizon = urlStrict(q, 'horizon', CONFIG.horizon, 0.05, 0.45);
   CONFIG.tiltSec = urlStrict(q, 'tiltsec', CONFIG.tiltSec, 0.2, 5);
   CONFIG.tiltFov = urlStrict(q, 'tiltfov', CONFIG.tiltFov, 30, 100);
+  CONFIG.aim = urlStrict(q, 'aim', CONFIG.aim, 0, 1); // 版 0.0.6(設計書 1.4)
+  CONFIG.aimZoom = urlStrict(q, 'aimzoom', CONFIG.aimZoom, 1, 1.8);
+  CONFIG.aimSec = urlStrict(q, 'aimsec', CONFIG.aimSec, 0.5, 6);
 }
 
 // 手動オフセットは入力の種類ごと(input.md 2 章)。CONFIG.offsetMs は今使っている種類の値(useOffsetOf で切り替える)

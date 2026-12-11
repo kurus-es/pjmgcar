@@ -1,17 +1,18 @@
-// 曲 kawari を作る(版 0.0.2 の V002-4 で作り、版 0.0.5 の V005-3 で落ち着いたジャズ風に作り直した。設計書 versions/0.0.5/design_0.0.5.md の 3 章)
+// 曲 kawari を作る(版 0.0.2 の V002-4 で作り、版 0.0.5 の V005-3 でジャズ風に、版 0.0.6 の V006-7 でボス戦の張りのある音に作り直した。設計書 versions/0.0.6/design_0.0.6.md の 6 章)
 // 使い方: node tools/gen-song-kawari.mjs        … 譜面(kawari.bms)と attacks.json だけ
 //         node tools/gen-song-kawari.mjs --wav  … 音(bar_000.wav〜bar_083.wav)も作り直す。同じ種なら何度作っても同じ音
 //         node tools/gen-song-kawari.mjs --check … 書き出した WAV を数で確かめる(音は鳴らさない)
 // 出力先: songs/kawari/
 //
 // 作りの芯(版 0.0.2 の設計書 5.5):番の表 TURN_TABLE を「1 か所」に持ち、そこから
-//   (1) BMS の ch32(番の切り替え)、(2) 小節ごとの曲調(敵の番 = ジャズ / こちらの番 = 8 ビット)
+//   (1) BMS の ch32(番の切り替え)、(2) 小節ごとの曲調(敵の番 = シンセ / こちらの番 = 8 ビット)
 // の両方を決める。だから番と曲調は必ずそろう(番の替わり目 = 小節の頭 = シアンのカウンターの拍)。
 // 1 小節 = 1 本の WAV(その小節の全部の音を混ぜた物。モノラル・16 ビット・22050 Hz)を、ch01 でその小節の頭に置く。
 // 2 つの曲調で同じ物:BPM・調・和音・旋律の音の高さ・低音と太鼓(版 0.0.4 の N-15)。違うのは上の声の音色と飾り。
-// 版 0.0.5(N-19):108 BPM。低音はウォーキングのベース(4 分)、太鼓はブラシのスネア・ライド・柔らかいキック、
-//   敵の番の上の声はエレピ風の 7 度・9 度の和音とビブラフォン風の旋律(どちらも 8 分を跳ねさせる)。
-//   こちらの番の上の声は 8 ビットのまま(旋律・和音のアルペジオ・アクセントの blip・番の頭の合図)で、跳ねさせない(押すノーツと同じまっすぐの 8 分)。
+// 版 0.0.6(N-22・N-29、見本 B versions/0.0.6/song_samples/b_boss_drive.wav を依頼者が選んだ):116 BPM。跳ねない(全部まっすぐの 8 分)。
+//   低音はシンセのベース(のこぎり波、8 分の刻み)、太鼓は 4 つ打ちのキック・スネア(2・4 拍)・16 分のハイハット・番の頭のシンバル。
+//   敵の番の上の声はのばした和音(7 度・9 度の響きを残す)・拍の裏の短い和音・のこぎり波の旋律。
+//   こちらの番の上の声は 8 ビットのまま(旋律・和音のアルペジオ・アクセントの blip・番の頭の合図)。
 //   譜面の形(番・ノーツ・攻撃の並び)は拍で書いてあるので、0.0.4 のまま。速さだけが変わる。
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -22,14 +23,14 @@ const outDir = join(root, 'songs', 'kawari');
 mkdirSync(outDir, { recursive: true });
 
 // ---------- 曲の形 ----------
-const BPM = 108;
-const BEAT = 60 / BPM; // 0.556 秒
-const BAR = BEAT * 4; // 2.222 秒
+const BPM = 116;
+const BEAT = 60 / BPM; // 0.517 秒
+const BAR = BEAT * 4; // 2.069 秒
 const LAST = 83; // 小節 0〜83
 const SEED = 20261210; // 乱数の種(これを変えない限り、何度作っても同じ音)
 
 // ---------- 番の表(ここだけが番の正本)----------
-// 部ごとに [最初の小節, 番の並び]。E = 敵の番(ジャズ)、P = こちらの番(8 ビット)、数字は小節数
+// 部ごとに [最初の小節, 番の並び]。E = 敵の番(シンセ)、P = こちらの番(8 ビット)、数字は小節数
 const TURN_TABLE = [
   { part: 'A', from: 1, seq: ['E2', 'P2', 'E2', 'P2', 'E2', 'P2', 'E2', 'P2'] }, // 1〜16
   { part: 'B', from: 17, seq: ['E2', 'P2', 'E2', 'P2', 'E2', 'P2', 'E2', 'P2'] }, // 17〜32
@@ -50,8 +51,8 @@ for (const p of TURN_TABLE) {
   }
 }
 if (BARS.length !== LAST + 1 || BARS.some((b, i) => b.m !== i)) throw new Error('番の表が 0〜83 小節を埋めていない');
-// 小節ごとの曲調:敵の番 = jazz、こちらの番・カウント・終わり = 8bit
-const styleOf = (m) => (BARS[m].turn === 'E' ? 'jazz' : '8bit');
+// 小節ごとの曲調:敵の番 = synth、こちらの番・カウント・終わり = 8bit
+const styleOf = (m) => (BARS[m].turn === 'E' ? 'synth' : '8bit');
 
 // ---------- 和音(イ短調。7 度・9 度を足したジャズの和音)----------
 // root = 和音の根の音(MIDI、旋律と 8 ビットの声の基準)、iv = 根からの音程
@@ -123,7 +124,7 @@ for (const z of ZONES) { ev(z, zoneStart(z), '33', '01'); ev(z + 1, 0, '33', '02
 // 決まり(chart.md 4 章・tempo 0 章):
 //  - 着弾は敵の番だけ + こちらの番の始まりの拍(シアンのカウンター、R14)。予兆はその敵の番の中で出し始める(R25)
 //    → 予兆 3 拍の攻撃は番の 3 拍目(0 から数えて)以降、予兆 4 拍は 4 拍目以降に着弾
-//  - 着弾の間 0.4 秒以上(R3。108 BPM の 1 拍 = 0.56 秒)、同時の予兆 3 つまで(R2)、狙う攻撃(01・02・03)は 1 つの番に 1 つまで・全体の 15 % まで(R19)
+//  - 着弾の間 0.4 秒以上(R3。116 BPM の 1 拍 = 0.52 秒)、同時の予兆 3 つまで(R2)、狙う攻撃(01・02・03)は 1 つの番に 1 つまで・全体の 15 % まで(R19)
 //  - 大移動(0E 二つの安全地帯、予兆 7 拍)は全体の 5〜15 %、予兆の間にほかの着弾なし(R21)。2 小節の敵の番の最後の拍(7 拍目)に置く
 //  - 大技 0A(予兆 16 拍)は 45 小節の頭から予兆、49 小節の頭に着弾(= 貯めの終わり = カウンター × 20)。47 小節の 2・3 拍目は着弾なし(R4)
 //  - 曲の前半は易しく、新しい形は最初は単独で(R9)
@@ -155,7 +156,7 @@ for (const [m, b, id] of ATK.sort((x, y) => x[0] - y[0] || x[1] - y[1])) ev(m, b
 // ---------- attacks.json ----------
 // 攻撃は今のテスト曲(songs/test/attacks.json)の種類を使い回す(新しい攻撃は作らない)。0A だけ予兆を 16 拍に
 // ボス HP は版 0.0.2 の曲の設計 6.2 の決め方で測った値(tools/song-qa.mjs kawari の「ボス HP の決め方どおりの値」の行)
-const BOSS = { name: 'Phase Warden', hp: 41711, hpEasy: 22803, hpVeryEasy: 11142, breakLook: 'broken' };
+const BOSS = { name: 'Phase Warden', hp: 41081, hpEasy: 22803, hpVeryEasy: 11142, breakLook: 'broken' };
 const ATTACKS = {
   '01': { name: '追尾サークル', shape: 'circle', at: 'player', radius: 80, telegraph: 3, damage: 15 },
   '02': { name: 'ビーム', shape: 'line', from: 'boss', aim: 'player', width: 80, length: 1900, telegraph: 3, damage: 20 },
@@ -223,8 +224,6 @@ function rngFor(m, salt = 0) {
   let x = (SEED ^ Math.imul(m + 1, 0x9e3779b1) ^ Math.imul(salt + 7, 0x85ebca6b)) >>> 0 || 1;
   return () => { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return x / 4294967296; };
 }
-// 跳ねる 8 分(スウィング):拍の裏(0.5 拍)を 3 連の 3 つ目(2/3 拍)へずらす。拍の位置は拍で渡す
-const swing = (beat) => { const f = beat - Math.floor(beat); return Math.abs(f - 0.5) < 1e-6 ? beat + 1 / 6 : beat; };
 
 // ---------- 旋律(2 つの曲調で同じ音の高さ)----------
 // 部ごとに別のリズム・音域。落ち着かせるため、8 分と 4 分が中心で、音の数を前の版より減らし、間を空ける
@@ -273,20 +272,11 @@ const MELODY = []; // MELODY[m] = [{ step, len, note }]
     MELODY[m] = notes;
   }
 }
-// ウォーキングのベース(4 分 × 4):1 拍目 = 根、2・3 拍目 = 和音の音、4 拍目 = 次の小節の根へ半音で寄る音
-const BASS = [];
-{
-  const low = (pc) => 40 + ((pc - 40 % 12 + 12) % 12); // 40(E2)〜51 の中の、その音の名前
-  for (let m = 0; m <= LAST; m++) {
-    const c = CHORDS[m], { root: r, iv } = CH[c], base = low(r % 12), rn = rngFor(m, 5);
-    const next = low(CH[CHORDS[Math.min(LAST, m + 1)]].root % 12);
-    const third = base + iv[1], fifth = base + (iv.includes(7) ? 7 : iv.includes(6) ? 6 : iv[2]);
-    const b2 = rn() < 0.5 ? third : fifth;
-    const b3 = b2 === third ? (rn() < 0.5 ? fifth : base + 12) : (rn() < 0.5 ? base + 12 : base + iv[3]); // iv[3] = 7 度
-    const b4 = next + (rn() < 0.5 ? -1 : 1);
-    BASS[m] = [base, b2, b3, b4].map((n) => (n > 58 ? n - 12 : n));
-  }
-}
+// ---------- 低音(シンセのベース。8 分の刻み。2 つの番で同じ)----------
+// 1 小節の 8 つの 8 分:根からの音程(12 = オクターブ上、f = 5 度)。音ごとにフィルターが開いて閉じる
+const BASS_PAT = [0, 0, 12, 0, 0, 0, 12, 'f'];
+const bassRoot = (m) => 33 + (((CH[CHORDS[m]].root % 12) - (33 % 12) + 12) % 12); // A1〜G#2
+const fifthOf = (c) => (CH[c].iv.includes(7) ? 7 : CH[c].iv.includes(6) ? 6 : CH[c].iv[2]);
 
 // ---------- 音の部品 ----------
 function makeBuf(sec) { return new Float32Array(Math.ceil(sec * SR)); }
@@ -297,69 +287,59 @@ const q16 = (v) => Math.round(Math.max(0, Math.min(1, v)) * 15) / 15;
 // 雑音(15 ビットの LFSR。8 ビットのカウント)
 function lfsr() { let s = 1; return () => { const bit = (s ^ (s >> 1)) & 1; s = (s >> 1) | (bit << 14); return s & 1 ? 1 : -1; }; }
 const at = (sec) => Math.round(sec * SR);
+const saw = (ph) => 2 * ph - 1;
+const pulse = (d) => (ph) => (ph < d ? 1 : -1);
 
-// 1 音を足す(osc(phase, dph, i) は -1〜1、env(tRel) は音量)
-function addVoice(buf, t0, dur, freq, osc, env, gain = 1) {
+// 1 音を足す(osc(phase) は -1〜1、env(tRel) は音量、vib = ビブラートの深さ)
+function addVoice(buf, t0, dur, freq, osc, env, gain = 1, vib = 0) {
   const i0 = at(t0), n = Math.min(buf.length - i0, at(dur));
-  let ph = 0; const dph = freq / SR;
-  for (let i = 0; i < n; i++) { buf[i0 + i] += osc(ph, dph, i) * env(i / SR) * gain; ph += dph; if (ph >= 1) ph -= 1; }
+  let ph = 0;
+  for (let i = 0; i < n; i++) { const t = i / SR; buf[i0 + i] += osc(ph) * env(t) * gain; ph += freq * (1 + vib * Math.sin(TAU * 5.5 * t) * Math.min(1, t / 0.25)) / SR; if (ph >= 1) ph -= 1; }
 }
 const ADSR = (a, d, s, len, r) => (t) => (t < a ? t / a : t < a + d ? 1 - (1 - s) * (t - a) / d : t < len ? s : t < len + r ? s * (1 - (t - len) / r) : 0);
 
-// ライドシンバル(1 本だけ作って使い回す。決まった種の雑音と、ずらした正弦波の重ね)
-const RIDE = (() => {
-  const n = at(1.1), out = new Float32Array(n), nz = rngFor(999, 9);
-  const parts = [[3150, 1], [4220, 0.8], [5310, 0.6], [6470, 0.5], [7630, 0.35], [8340, 0.25]];
-  const phs = parts.map(() => nz());
-  let prev = 0, hp = 0;
-  for (let i = 0; i < n; i++) {
-    const t = i / SR;
-    let v = 0; parts.forEach(([f, g], k) => { v += Math.sin(TAU * (f * t + phs[k])) * g; });
-    const w = nz() * 2 - 1; hp = 0.6 * (hp + w - prev); prev = w;
-    out[i] = (v * 0.12 * Math.exp(-t * 4) + hp * 0.35 * Math.exp(-t * 9)) * Math.min(1, t * 2000);
-  }
-  return out;
-})();
-const addSample = (buf, smp, t0, g) => { const i0 = at(t0); for (let i = 0; i < smp.length && i0 + i < buf.length; i++) buf[i0 + i] += smp[i] * g; };
+// 太鼓の部品
+// キック:下がる正弦波 + 打った所の短いクリック
+const kick = (buf, t0, g, { hi = 90, decay = 11, click = 0.25 } = {}) => { const i0 = at(t0); let ph = 0; for (let i = 0; i < at(0.3) && i0 + i < buf.length; i++) { const t = i / SR, fr = 50 + hi * Math.exp(-t * 30); ph += fr / SR; buf[i0 + i] += (Math.sin(TAU * ph) * Math.exp(-t * decay) + click * Math.exp(-t * 400) * Math.sin(TAU * 1800 * t)) * g; } };
+// スネア・シンバル:雑音(低い所を抜く)+ 胴の音
+const noiseHit = (buf, nz, t0, g, { len = 0.3, decay = 16, fc = 4500, tone = 0, toneF = 190 } = {}) => { const i0 = at(t0), f = svf(); let lp = 0; for (let i = 0; i < at(len) && i0 + i < buf.length; i++) { const t = i / SR, n = nz() * 2 - 1; lp += (n - lp) * 0.3; buf[i0 + i] += (f(n - lp, fc) + tone * Math.sin(TAU * toneF * t) * Math.exp(-t * 25)) * Math.min(1, t / 0.003) * Math.exp(-t * decay) * g; } };
+// 閉じたハイハット
+const hat = (buf, nz, t0, g, decay = 90) => { const i0 = at(t0); let prev = 0; for (let i = 0; i < at(0.06) && i0 + i < buf.length; i++) { const t = i / SR, n = nz() * 2 - 1; buf[i0 + i] += (n - prev) * Math.exp(-t * decay) * g; prev = n; } };
 
-// ---------- 低音と太鼓(2 つの曲調で同じ。版 0.0.4 の N-15)----------
-// straight = true:こちらの番(ライドを跳ねさせない。押すノーツと同じまっすぐの 8 分)
-function renderRhythm(m, dry, send, { straight }) {
+// ---------- 低音と太鼓(2 つの番で同じ。版 0.0.4 の N-15)----------
+function renderRhythm(m, dry, send) {
   const nz = rngFor(m, 4);
-  // ウォーキングのベース:正弦波に 2・3 倍の音を少し足した、はじく音(小さなスピーカーでも聞こえるように倍音を足す)
-  if (m !== 0) {
-    const bass = new Float32Array(dry.length);
-    BASS[m].forEach((n, k) => {
-      const f = mtof(n), env = (t) => Math.min(1, t / 0.006) * Math.exp(-t * 2.2) * (t < BEAT * 0.92 ? 1 : Math.max(0, 1 - (t - BEAT * 0.92) / 0.04));
-      addVoice(bass, k * BEAT, BEAT + 0.05, f, (ph) => Math.sin(TAU * ph) + 0.45 * Math.sin(2 * TAU * ph) + 0.18 * Math.sin(3 * TAU * ph), env, 0.42);
-    });
-    const f = svf(); for (let i = 0; i < bass.length; i++) dry[i] += f(bass[i], 900, 0.5);
-  }
-  // 柔らかいキック(1・3 拍)、ブラシのスネア(2・4 拍)、足のハイハット(2・4 拍)、ライド
-  const kick = (t0, g = 0.6) => { const i0 = at(t0); let ph = 0; for (let i = 0; i < at(0.3) && i0 + i < dry.length; i++) { const t = i / SR, fr = 50 + 70 * Math.exp(-t * 30); ph += fr / SR; dry[i0 + i] += Math.sin(TAU * ph) * Math.exp(-t * 9) * g; } };
-  const brush = (t0, g = 0.2) => { const i0 = at(t0), f = svf(); let lp = 0; for (let i = 0; i < at(0.3) && i0 + i < dry.length; i++) { const t = i / SR, n = nz() * 2 - 1; lp += (n - lp) * 0.3; const v = f(n - lp, 5000) * Math.min(1, t / 0.008) * Math.exp(-t * 12) * g; dry[i0 + i] += v; send[i0 + i] += v * 0.25; } };
-  const chick = (t0, g = 0.07) => { const i0 = at(t0); let prev = 0; for (let i = 0; i < at(0.05) && i0 + i < dry.length; i++) { const t = i / SR, n = nz() * 2 - 1; dry[i0 + i] += (n - prev) * Math.exp(-t * 70) * g; prev = n; } };
-  if (m === 0) { // カウント:足のハイハットとライドを 4 つ
-    for (let k = 0; k < 4; k++) { chick(k * BEAT, 0.1); addSample(dry, RIDE, k * BEAT, k === 0 ? 0.32 : 0.24); }
+  if (m === 0) { // カウント:4 つのキックとハイハット
+    for (let k = 0; k < 4; k++) { kick(dry, k * BEAT, 0.5, { click: 0.2 }); hat(dry, nz, k * BEAT, 0.14, 50); }
     return;
   }
-  // ブラシを回す音(拍ごとに小さく膨らむ高い雑音。ジャズの伴奏の手ざわり)
-  { const f = svf(); let prev = 0; for (let i = 0; i < at(BAR) && i < dry.length; i++) { const t = i / SR, n = nz() * 2 - 1, hp = n - prev; prev = n; const ph = (t % BEAT) / BEAT; dry[i] += f(hp, 6000) * 0.018 * Math.sin(Math.PI * ph) ** 2; } }
-  if (m === 48) { // 貯めフェーズ:4 つのキック + ブラシの連打(8 分 → 16 分で大きくなる)+ 上がる雑音
-    for (let k = 0; k < 4; k++) kick(k * BEAT, 0.55 + k * 0.05);
-    for (let k = 0; k < 4; k++) brush(k * BEAT / 2, 0.14 + k * 0.02);
-    for (let k = 0; k < 8; k++) brush(2 * BEAT + k * BEAT / 4, 0.2 + k * 0.025);
+  // シンセのベース:のこぎり波を低域通過
+  {
+    const bass = new Float32Array(dry.length), env = new Float32Array(dry.length), f = svf();
+    const r0 = bassRoot(m), fifth = fifthOf(CHORDS[m]);
+    const steps = m === 48 ? Array.from({ length: 16 }, (_, k) => [k * BEAT / 4, BEAT / 4 - 0.02, k % 4 === 0 ? 0 : 12]) // 貯め:16 分の刻み
+      : BASS_PAT.map((d, k) => [k * BEAT / 2, BEAT / 2 - 0.03, d === 'f' ? fifth : d]);
+    for (const [t0, dur, d] of steps) {
+      addVoice(bass, t0, dur + 0.02, mtof(r0 + d), saw, ADSR(0.003, 0.08, 0.7, dur, 0.02), 0.35);
+      for (let i = at(t0); i < Math.min(env.length, at(t0 + dur)); i++) env[i] = Math.max(env[i], Math.exp(-(i / SR - t0) * 14));
+    }
+    for (let i = 0; i < bass.length; i++) { const rise = m === 48 ? 1 + 2 * (i / at(BAR)) : 1; dry[i] += f(bass[i], (260 + 1600 * env[i]) * rise, 0.35) * 1.3; }
+  }
+  if (m === 48) { // 貯めフェーズ:4 つのキック + スネアの連打(8 分 → 16 分で大きくなる)+ 上がる雑音
+    for (let k = 0; k < 4; k++) kick(dry, k * BEAT, 0.55 + k * 0.05);
+    for (let k = 0; k < 4; k++) noiseHit(dry, nz, k * BEAT / 2, 0.14 + k * 0.02, { tone: 0.4 });
+    for (let k = 0; k < 8; k++) noiseHit(dry, nz, 2 * BEAT + k * BEAT / 4, 0.18 + k * 0.025, { tone: 0.4 });
     { const f = svf(); for (let i = 0; i < at(BAR); i++) { const t = i / SR; dry[i] += f(nz() * 2 - 1, 400 + 3500 * (t / BAR) ** 2, 0.3) * 0.12 * (t / BAR); } }
-    addSample(dry, RIDE, 3.5 * BEAT, 0.3);
     return;
   }
-  kick(0); kick(2 * BEAT, 0.5); brush(BEAT); brush(3 * BEAT); chick(BEAT); chick(3 * BEAT);
-  // ライド:敵の番は「チーン、チッキ、チーン、チッキ」(2・4 拍の前の裏を跳ねさせる)、こちらの番はまっすぐの 4 分と、弱い 8 分の裏
-  for (let k = 0; k < 4; k++) addSample(dry, RIDE, k * BEAT, k % 2 ? 0.26 : 0.22);
-  for (const k of [1, 3]) addSample(dry, RIDE, (straight ? k - 0.5 : swing(k - 0.5)) * BEAT, 0.13);
-  if (straight) for (const k of [0.5, 2.5]) addSample(dry, RIDE, k * BEAT, 0.09);
-  for (const s of decoSlots(m)) addSample(dry, RIDE, s / SPB * BEAT, 0.16); // 刻みの飾り(こちらの番のサビだけ)
-  for (const s of accentSlots(m)) if (s % 3 === 0) kick(s / SPB * BEAT, 0.45); // 16 分ずらしのアクセント(今の表には無い。R6 の備え)
+  // 4 つ打ちのキック + 2 拍目の裏、スネア(雑音 + 胴の音)2・4 拍、16 分のハイハット(拍の頭を強く)
+  for (let k = 0; k < 4; k++) kick(dry, k * BEAT, 0.62);
+  kick(dry, 1.5 * BEAT, 0.4, { click: 0.2 });
+  for (const k of [1, 3]) { noiseHit(dry, nz, k * BEAT, 0.3, { tone: 0.5 }); noiseHit(send, nz, k * BEAT, 0.08); }
+  for (let k = 0; k < 16; k++) hat(dry, nz, k * BEAT / 4, k % 4 === 0 ? 0.11 : k % 2 ? 0.05 : 0.08);
+  if (BARS[m].turnHead) noiseHit(dry, nz, 0, 0.18, { len: 1.2, decay: 3, fc: 8000 }); // 番の頭はシンバル(番の替わり目の合図)
+  for (const s of decoSlots(m)) hat(dry, nz, s / SPB * BEAT, 0.12, 60); // 刻みの飾り(こちらの番のサビだけ)
+  for (const s of accentSlots(m)) if (s % 3 === 0) kick(dry, s / SPB * BEAT, 0.45); // 16 分ずらしのアクセント(今の表には無い。R6 の備え)
 }
 
 // やまびこ(部屋の響きの代わり):3/4 拍の遅れ、帰り 0.3。dry と send を buf へ混ぜる
@@ -370,55 +350,29 @@ function mixOut(buf, dry, send) {
   for (let i = 0; i < buf.length; i++) buf[i] += dry[i] + send[i] * 0.6 + (i >= D ? wet[i - D] * 0.35 : 0);
 }
 
-// ---------- ジャズの小節(敵の番)----------
-// エレピ風(FM:正弦波を正弦波でゆらす。弾いた所が明るく、すぐ丸くなる)
-function epiano(buf, t0, dur, note, g) {
-  const fc = mtof(note), i0 = at(t0), n = Math.min(buf.length - i0, at(dur + 0.25));
-  let pc = 0, pm = 0;
-  for (let i = 0; i < n; i++) {
-    const t = i / SR, idx = 1.1 * Math.exp(-t * 5) + 0.25;
-    const amp = Math.min(1, t / 0.004) * Math.exp(-t * 1.4) * (t < dur ? 1 : Math.max(0, 1 - (t - dur) / 0.25));
-    buf[i0 + i] += Math.sin(TAU * pc + idx * Math.sin(TAU * pm)) * amp * g + Math.sin(TAU * pc * 7) * Math.exp(-t * 40) * 0.08 * g;
-    pc += fc / SR; pm += fc / SR; if (pc >= 1) pc -= 1; if (pm >= 1) pm -= 1;
-  }
-}
-// ビブラフォン風(正弦波 + 4 倍の音、柔らかい打ち、ゆっくり消える、5 Hz のゆれ)
-function vibes(buf, t0, dur, note, g) {
-  const f = mtof(note), i0 = at(t0), n = Math.min(buf.length - i0, at(dur + 0.5));
-  let ph = 0;
-  for (let i = 0; i < n; i++) {
-    const t = i / SR;
-    const amp = Math.min(1, t / 0.003) * Math.exp(-t * 1.6) * (1 - 0.28 * (0.5 + 0.5 * Math.sin(TAU * 5 * t))) * (t < dur ? 1 : Math.max(0, 1 - (t - dur) / 0.5));
-    buf[i0 + i] += (Math.sin(TAU * ph) + 0.22 * Math.sin(TAU * ph * 4) * Math.exp(-t * 6)) * amp * g;
-    ph += f / SR; if (ph >= 1) ph -= 1;
-  }
-}
-// エレピの刻み(拍で:[位置, 長さ])。位置の裏は跳ねさせる
-const COMP = [[[0, 1.4], [2.5, 1]], [[1.5, 0.8], [3, 0.9]], [[0, 3.4]], [[0.5, 1], [2, 0.6], [3.5, 0.5]]];
-function renderJazz(m, buf) {
-  const b = BARS[m], chord = CHORDS[m], r = rngFor(m, 3), step16 = BEAT / 4;
+// ---------- 敵の番の小節(シンセ)----------
+// のばした和音(ずらした 2 本ののこぎり波、ゆっくり開く。9 度の響きを残す)・拍の裏の短い和音(刻み)・のこぎり波の旋律
+const padVoicing = (c) => voicing(c).map((n) => n + 2 > 66 ? n - 10 : n + 2); // 57〜66 に寄せる
+function renderEnemy(m, buf) {
+  const chord = CHORDS[m];
   const dry = new Float32Array(buf.length), send = new Float32Array(buf.length);
-  renderRhythm(m, dry, send, { straight: false });
-  // エレピの和音(7 度・9 度)。貯めフェーズ(48)は、のばした和音を小刻みにゆらして大きくする
-  const voi = voicing(chord);
-  if (m === 48) {
-    const pad = new Float32Array(buf.length);
-    for (const n of voi) epiano(pad, 0, BAR - 0.1, n, 0.07);
-    for (let i = 0; i < pad.length; i++) { const t = i / SR; const v = pad[i] * (0.6 + 0.9 * t / BAR) * (1 - 0.4 * (0.5 + 0.5 * Math.sin(TAU * 7 * t))); dry[i] += v; send[i] += v * 0.3; }
-  } else {
-    const pat = COMP[Math.floor(r() * COMP.length)];
-    const comp = new Float32Array(buf.length);
-    for (const [pos, len] of pat) for (const [k, n] of voi.entries()) epiano(comp, swing(pos) * BEAT + k * 0.006, len * BEAT, n, 0.065);
-    for (let i = 0; i < comp.length; i++) { dry[i] += comp[i]; send[i] += comp[i] * 0.25; }
-  }
-  // 旋律:ビブラフォン風。8 分の裏は跳ねさせる
+  renderRhythm(m, dry, send);
   {
-    const lead = new Float32Array(buf.length);
-    for (const { step, len, note } of MELODY[m]) vibes(lead, swing(step / 4) * BEAT, len * step16, note, 0.2);
-    for (let i = 0; i < lead.length; i++) { dry[i] += lead[i]; send[i] += lead[i] * 0.4; }
+    const pad = new Float32Array(buf.length), f = svf();
+    for (const n of padVoicing(chord)) for (const det of [-0.08, 0.08]) addVoice(pad, 0, BAR, mtof(n + det), saw, ADSR(0.08, 0.3, 0.8, BAR - 0.1, 0.1), 0.03);
+    for (let i = 0; i < pad.length; i++) {
+      const p = i / at(BAR);
+      const v = m === 48 ? f(pad[i], 600 + 2400 * p, 0.6) * (0.7 + 0.8 * p) * (1 - 0.4 * (0.5 + 0.5 * Math.sin(TAU * 7 * i / SR))) // 貯め:開いていく・ゆれる
+        : f(pad[i], 900 + 900 * p, 0.6);
+      dry[i] += v; send[i] += v * 0.3;
+    }
   }
-  // 番の頭(こちらの番から替わった所):ライドを強めに 1 つと、エレピの高い和音を軽く(合図)
-  if (b.turnHead) { addSample(dry, RIDE, 0, 0.3); for (const n of voi) epiano(send, 0, BEAT * 0.5, n + 12, 0.03); }
+  if (m !== 48) for (const k of [0.5, 1.5, 2.5, 3.5]) for (const n of voicing(chord).map((x) => x + 9)) addVoice(dry, k * BEAT, 0.09, mtof(n), pulse(0.5), (t) => Math.exp(-t * 30), 0.018);
+  {
+    const lead = new Float32Array(buf.length), f = svf();
+    for (const { step, len, note } of MELODY[m]) { const d = len * BEAT / 4; addVoice(lead, step * BEAT / 4, d + 0.05, mtof(note), saw, ADSR(0.01, 0.15, 0.7, d * 0.92, 0.06), 0.14, 0.004); }
+    for (let i = 0; i < lead.length; i++) { const v = f(lead[i], 2600, 0.5); dry[i] += v; send[i] += v * 0.35; }
+  }
   mixOut(buf, dry, send);
 }
 
@@ -426,29 +380,28 @@ function renderJazz(m, buf) {
 function render8bit(m, buf) {
   const b = BARS[m], chord = CHORDS[m];
   const duty = b.part === 'C' ? 0.125 : b.part === 'B' || b.part === 'S' ? 0.25 : 0.5;
-  const pulse = (d) => (ph) => (ph < d ? 1 : -1);
   const step16 = BEAT / 4;
   const quantEnv = (env) => (t) => q16(env(t));
   const dry = new Float32Array(buf.length), send = new Float32Array(buf.length);
-  if (m === 0) { // カウント:4 つ打ちの 8 ビットの雑音 + 足のハイハットとライド
+  if (m === 0) { // カウント:4 つ打ちの 8 ビットの雑音 + キックとハイハット
     const noise = lfsr();
     for (let k = 0; k < 4; k++) { const e = quantEnv((t) => Math.exp(-t * 22)); const i0 = at(k * BEAT); for (let i = 0; i < at(0.15); i++) dry[i0 + i] += noise() * e(i / SR) * (k === 0 ? 0.3 : 0.2); }
-    renderRhythm(m, dry, send, { straight: true });
+    renderRhythm(m, dry, send);
     mixOut(buf, dry, send);
     return;
   }
   const tri3 = triad(chord);
-  if (m === LAST) { // 締めの 1 打:Am9 の和音(矩形波、上の声)+ エレピ + ベースの A・柔らかいキック・ライド。尾は長め
+  if (m === LAST) { // 締めの 1 打:Am9 の和音(矩形波の上の声 + のこぎり波の和音)+ ベースの A・キック・シンバル。尾は長め
+    const nz = rngFor(m, 4);
     for (const n of [...tri3, CH.Am9.root + 10, CH.Am9.root + 14]) addVoice(dry, 0, END_TAIL, mtof(n + 12), pulse(0.25), quantEnv((t) => Math.exp(-t * 1.6)), 0.09);
-    for (const n of voicing('Am9')) epiano(send, 0, END_TAIL - 0.4, n, 0.06);
-    addVoice(dry, 0, END_TAIL, mtof(33), (ph) => Math.sin(TAU * ph) + 0.45 * Math.sin(2 * TAU * ph) + 0.18 * Math.sin(3 * TAU * ph), (t) => Math.min(1, t / 0.006) * Math.exp(-t * 1.3), 0.45);
-    { let ph = 0; for (let i = 0; i < at(0.3); i++) { const t = i / SR, f = 50 + 70 * Math.exp(-t * 30); ph += f / SR; dry[i] += Math.sin(TAU * ph) * Math.exp(-t * 8) * 0.65; } }
-    addSample(dry, RIDE, 0, 0.4);
+    for (const n of padVoicing('Am9')) addVoice(send, 0, END_TAIL - 0.3, mtof(n), saw, ADSR(0.01, 0.4, 0.5, END_TAIL - 0.6, 0.3), 0.035);
+    { const bass = new Float32Array(buf.length), f = svf(); addVoice(bass, 0, END_TAIL - 0.3, mtof(33), saw, (t) => Math.min(1, t / 0.003) * Math.exp(-t * 1.2), 0.35); for (let i = 0; i < bass.length; i++) dry[i] += f(bass[i], 260 + 1600 * Math.exp(-i / SR * 6), 0.35) * 1.3; }
+    kick(dry, 0, 0.8, { click: 0.3 }); noiseHit(send, nz, 0, 0.3, { len: 1.6, decay: 2.5, fc: 7000 });
     mixOut(buf, dry, send);
     return;
   }
-  // 版 0.0.4(N-15):低音と太鼓は敵の番と同じ音色(renderRhythm)。ここで足すのは 8 ビットの上の声だけ(やまびこに送らない乾いた音)
-  renderRhythm(m, dry, send, { straight: true });
+  // 低音と太鼓は敵の番と同じ音色(renderRhythm)。ここで足すのは 8 ビットの上の声だけ(やまびこに送らない乾いた音)
+  renderRhythm(m, dry, send);
   const blip8 = (t0, note, g = 0.2) => addVoice(dry, t0, 0.1, mtof(note), pulse(0.5), quantEnv((t) => Math.exp(-t * 30)), g);
   // アクセントの所には必ず音(R6):3 連 = 矩形波のタム(blip)。16 分ずらしの所は renderRhythm のキック
   for (const s of accentSlots(m)) { const t0 = s / SPB * BEAT; if (s % 3 !== 0) blip8(t0, CH[chord].root + 12, 0.17); }
@@ -457,7 +410,7 @@ function render8bit(m, buf) {
   // 和音:まっすぐの 8 分のアルペジオ(矩形波 12.5 %、小さく)。7 度も入れる。番の頭の合図と重ねない
   const ar = [...tri3, CH[chord].root + CH[chord].iv[3]].map((n) => n + 12);
   for (let k = b.turnHead ? 2 : 0; k < 8; k++) addVoice(dry, k * BEAT / 2, BEAT / 2, mtof(ar[k % ar.length]), pulse(0.125), quantEnv(ADSR(0.004, 0.1, 0.5, BEAT / 2 - 0.05, 0.04)), 0.045);
-  // 旋律:矩形波(部ごとにデューティ 12.5・25・50 %)。音量は 16 段。跳ねさせない
+  // 旋律:矩形波(部ごとにデューティ 12.5・25・50 %)。音量は 16 段
   for (const { step, len, note } of MELODY[m]) {
     const d = len * step16;
     addVoice(dry, step * step16, d + 0.05, mtof(note), pulse(duty), quantEnv(ADSR(0.005, 0.1, 0.6, d * 0.9, 0.05)), 0.13);
@@ -470,7 +423,7 @@ if (process.argv.includes('--wav')) {
   for (let m = 0; m <= LAST; m++) {
     const sec = m === LAST ? END_TAIL : BAR + TAIL;
     const buf = makeBuf(sec);
-    if (styleOf(m) === 'jazz') renderJazz(m, buf); else render8bit(m, buf);
+    if (styleOf(m) === 'synth') renderEnemy(m, buf); else render8bit(m, buf);
     // 終わりの 0.08 秒をフェード(尾を 1 小節 + 0.3 秒で切る)、音量をそろえ、割れないよう柔らかく丸める
     const fade = at(0.08);
     for (let i = 0; i < buf.length; i++) {
@@ -522,7 +475,7 @@ if (process.argv.includes('--check')) {
     rows.push({ m, style: styleOf(m), bright: Math.sqrt(dsum / Math.max(1e-12, sum)), low: Math.sqrt(lsum / at(BAR)) });
   }
   // 明るさの境目:2 つの曲調の値の間(敵の番の最大と、こちらの番の最小)。版 0.0.4(N-15)から低音・太鼓が同じ音色なので重なってよい(記録だけ)
-  const jz = rows.filter((r) => r.style === 'jazz').map((r) => r.bright), b8 = rows.filter((r) => r.style === '8bit' && r.m !== 0 && r.m !== LAST).map((r) => r.bright);
+  const jz = rows.filter((r) => r.style === 'synth').map((r) => r.bright), b8 = rows.filter((r) => r.style === '8bit' && r.m !== 0 && r.m !== LAST).map((r) => r.bright);
   const th = (Math.max(...jz) + Math.min(...b8)) / 2;
   const wrongBright = rows.filter((r) => r.m !== 0 && r.m !== LAST && ((r.bright > th) !== (r.style === '8bit')));
   // 曲調が替わる小節の頭(番の表から)
@@ -534,12 +487,12 @@ if (process.argv.includes('--check')) {
   console.log(`| WAV の最初の音(0.02 を超える所)までの時間 | 最大 ${(maxOnset * 1000).toFixed(1)} ms(0 小節目はカウント、ほかはキック・ベース) |`);
   console.log(`| 最大値 | ${(peak * 32768).toFixed(0)} / 32767(${(20 * Math.log10(peak)).toFixed(2)} dBFS)・割れたサンプル ${clip} |`);
   console.log(`| 全部の大きさ | ${(total / 1048576).toFixed(2)} MB(${LAST + 1} 本) |`);
-  console.log(`| 明るさ(ジャズ = 敵の番) | ${Math.min(...jz).toFixed(3)}〜${Math.max(...jz).toFixed(3)} |`);
+  console.log(`| 明るさ(シンセ = 敵の番) | ${Math.min(...jz).toFixed(3)}〜${Math.max(...jz).toFixed(3)} |`);
   console.log(`| 明るさ(8 ビット = こちらの番。0・83 を除く) | ${Math.min(...b8).toFixed(3)}〜${Math.max(...b8).toFixed(3)} |`);
   console.log(`| 明るさで分けた曲調が番の表と違う小節(記録) | ${wrongBright.length} 小節(境目 ${th.toFixed(3)}。重なり ${Math.max(...jz) >= Math.min(...b8) ? 'あり' : 'なし'}。低音・太鼓が同じ音色なので重なってよい) |`);
   // 低い帯の大きさ:こちらの番の平均 ÷ 敵の番の平均(貯めの 48 と 0・83 を除く)。0.8〜1.25 の外なら、替わり目で低音の大きさが跳ぶ
   const lowAvg = (st) => { const xs = rows.filter((r) => r.style === st && ![0, 48, LAST].includes(r.m)).map((r) => r.low); return xs.reduce((a, x) => a + x, 0) / xs.length; };
-  const lowRatio = lowAvg('8bit') / lowAvg('jazz'), wrong = lowRatio < 0.8 || lowRatio > 1.25 ? [lowRatio] : [];
+  const lowRatio = lowAvg('8bit') / lowAvg('synth'), wrong = lowRatio < 0.8 || lowRatio > 1.25 ? [lowRatio] : [];
   console.log(`| 低い帯(200 Hz まで)の大きさ:こちらの番 ÷ 敵の番 | ${lowRatio.toFixed(3)}(0.8〜1.25 で OK)${wrong.length ? ' **NG**' : ''} |`);
   console.log(`| 曲調が替わる小節の頭(${changes.length} か所) | ${changes.join('・')} |`);
   if (bad.length) console.log('\n' + bad.join('\n'));

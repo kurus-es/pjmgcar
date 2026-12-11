@@ -324,11 +324,15 @@ function camView(c = S.cam) { const r = camR(c); if (r.tc) return tcView(r.tc); 
 // 自キャラの足元を、平らなカメラ(camRFlat)と同じ画面の所・同じ大きさに写す(回る中心 = 足元)。d = 0 は真上から = 今の描き方と同じ写り。
 // 座標:X 右・Y 南(画面の下)・Z 上。前 fwd = (0, −cosφ, −sinφ)、上 up = (0, −sinφ, cosφ)、右 = (1, 0, 0)
 const TILT_FOOT_GAP = 24; // 足元と水平線の間の最小(窓の px)
-function makeTilt(d) {
+// a = 狙う量(0〜1、版 0.0.6 の N-23)、s = 予兆の弱め(0〜1)。a = 0 は 0.0.5 と同じ写し
+function makeTilt(d, a = 0, s = 0) {
   const r = camRFlat(S.cam), P = S.player;
-  const f = VIEW.h / 2 / Math.tan(CONFIG.tiltFov * Math.PI / 360), cx = VIEW.w / 2, cy = VIEW.h / 2;
+  let f = VIEW.h / 2 / Math.tan(CONFIG.tiltFov * Math.PI / 360), zf = 1;
+  const cx = VIEW.w / 2, cy = VIEW.h / 2;
   const phi1 = Math.atan((0.5 - CONFIG.horizon) * VIEW.h / f); // d = 1 で水平線が窓の上から horizon の所に来る角
-  const ax = cx + (P.x - r.x) * r.zx, ay = cy + (P.y - r.y) * r.zy, Dp = f / r.zx; // 足元の画面の所と奥行き(奥行き f / zoom で大きさが今と同じ)
+  let ax = cx + (P.x - r.x) * r.zx, ay = cy + (P.y - r.y) * r.zy; // 足元の画面の所
+  const Dp = f / r.zx; // 奥行き(f / zoom で大きさが今と同じ)
+  if (a > 0) ({ ax, ay, f, zf } = aimFoot(d, a, s, P, f, cx, cy, phi1, ax, ay, Dp)); // 狙う段は焦点を伸ばす(足元の所は ax, ay に保つ)
   // 足元が水平線より TILT_FOOT_GAP px 下に残る一番大きな傾きまでにする(大技の予兆の寄せで足元が窓の上へ行った時も、平ら ↔ 寝たが跳ばずに浅くなる。V005-debug の B)
   const phiMin = Math.atan((cy - ay + TILT_FOOT_GAP) / f), dMax = (Math.PI / 2 - phiMin) / (Math.PI / 2 - phi1);
   d = Math.min(d, dMax);
@@ -337,7 +341,53 @@ function makeTilt(d) {
   const u = (ax - cx) / f * Dp, w = (ay - cy) / f * Dp;
   const C = { x: P.x - u, y: P.y - (-Dp * cs + w * sn), z: Dp * sn + w * cs };
   if (!(C.z > 1e-6) || ![f, sn, cs, C.x, C.y, C.z].every(Number.isFinite)) return null; // 足元が水平線より上に来る(寄せで窓の上へ出た等)時は寝かせない
-  return { d, f, cx, cy, sn, cs, C, h: C.z, Dp, ax, ay, zoom: r.zx, near: Dp * 0.05, yh: cs > 1e-9 ? cy - f * sn / cs : -Infinity };
+  return { d, f, cx, cy, sn, cs, C, h: C.z, Dp, ax, ay, zoom: r.zx * zf, near: Dp * 0.05, yh: cs > 1e-9 ? cy - f * sn / cs : -Infinity, aim: a };
+}
+// ---------- 狙う段(版 0.0.6、N-23、設計書 1.3・D252)----------
+// 寝た後、ゆっくり敵の方へ寄りながらズームする。足元を写す画面の所 (ax, ay) と焦点 f を a に合わせて動かす。
+//  ズームは焦点を伸ばす形(ボスも自キャラも zf 倍)。設計書 1.3 の「奥行き Dp を縮める(カメラが足元へ近づく)」形では、
+//  遠いボスがほとんど大きくならなかった(縦長で 1.01 倍)ので替えた(V006-5 の報告 1、おすすめで決めた)
+const AIM_DELAY = 0.3; // 押してから狙い始めるまで(秒)
+const AIM_EDGE = 24; // 自キャラの足元と頭を窓の縁からこれだけ内に(窓の px)
+const AIM_FOOT_MAX = 0.86; // 足元はこれより下(窓の上からの割合)へ寄せない
+const AIM_BOSS_Y = 1 / 3; // ボスの立つ点をここ(窓の上からの割合)まで上から下ろしてよい
+const AIM_TELE_ZOOM = 0.1; // 予兆がある間のズームの効きの上限(1.1 倍)
+// 自キャラの頭の高さ(フィールドの px):絵(player.js、19 マス × 1.5 px の背を寝た分 hk 倍 + 足元の 9)× meScale(レビュー V006-9 の指摘 5)
+const aimHead = (hk) => (28.5 * hk + 9) * (CONFIG.meScale || 1);
+function aimFoot(d, a, s, P, f, cx, cy, phi1, ax, ay, Dp) {
+  const za = Math.max(0, (CONFIG.aimZoom || 1) - 1) * a, zf = 1 + za * (1 - s) + Math.min(za, AIM_TELE_ZOOM) * s; // 大きさ:焦点を zf 倍
+  const ah = a * (1 - 0.5 * s); // 横・縦の寄せ(予兆の間は半分)
+  f *= zf;
+  // 横:ボスの立つ点が窓の真ん中に来る足元の x(北向きで横に回らないので傾きに関係しない)
+  const axB = cx + (P.x - BOSS_POS.x) * f / Dp;
+  ax += (axB - ax) * ah;
+  // 縦:足元を下げる(カメラが敵の方へ進む)と、ボスが下に映る。ボスが窓の上 1/3 に来る所まで、足元は 86 % まで
+  const phi = Math.PI / 2 - (Math.PI / 2 - phi1) * d, sn = Math.sin(phi), cs = Math.cos(phi);
+  const bossY = (y) => { const w = (y - cy) / f * Dp, Cy = P.y - (-Dp * cs + w * sn), Cz = Dp * sn + w * cs, dy = BOSS_POS.y - Cy, dep = -dy * cs + Cz * sn; return dep > 1e-6 ? cy + f * (dy * sn + Cz * cs) / dep : Infinity; };
+  const yLo = ay, yHi = Math.max(ay, AIM_FOOT_MAX * VIEW.h), want = AIM_BOSS_Y * VIEW.h;
+  let yT = yLo;
+  if (bossY(yLo) < want) {
+    if (bossY(yHi) <= want) yT = yHi;
+    else { let lo = yLo, hi = yHi; for (let i = 0; i < 16; i++) { const m = (lo + hi) / 2; if (bossY(m) < want) lo = m; else hi = m; } yT = lo; }
+  }
+  ay += (yT - ay) * ah;
+  return { ax, ay, f, zf };
+}
+// 守る事(設計書 1.3 の 1):自キャラの足元と頭が窓の縁から AIM_EDGE 以上内。3(足元と水平線の間)は makeTilt の dMax が守る
+function aimSafe(T) {
+  const k = T.f / T.Dp, hw = 24 * k, head = aimHead(1 + TILT_HK * T.d) * k;
+  return T.ax - hw >= AIM_EDGE && T.ax + hw <= VIEW.w - AIM_EDGE && T.ay + 6 * k <= VIEW.h - AIM_EDGE && T.ay - head >= AIM_EDGE;
+}
+// 今の狙う量で寝たカメラを作る。守る事に当たる時は、当たらない一番大きな a に下げる(a に対して続いた値なので、縁でがたつかない)
+function makeTiltAim(d) {
+  const a = S.aimD || 0, s = S.aimSoft || 0;
+  if (!(a >= 1e-3)) { S.aimE = 0; S.aimCap = 1; return makeTilt(d); } // 0.0.5 と同じ道
+  const T1 = makeTilt(d, a, s);
+  if (T1 && aimSafe(T1)) { S.aimE = a; S.aimCap = 1; return T1; }
+  let lo = 0, hi = a, best = null;
+  for (let i = 0; i < 10; i++) { const m = (lo + hi) / 2, T = makeTilt(d, m, s); if (T && aimSafe(T)) { lo = m; best = T; } else hi = m; }
+  S.aimE = best ? lo : 0; S.aimCap = S.aimE;
+  return best || makeTilt(d);
 }
 // 床の点 (X, Y) を窓の座標へ。k = その点の横の倍率(立て札の大きさ)、ky = 縦の倍率(床の縮み)。ok = カメラの前
 function tcProj(T, X, Y) {
@@ -403,7 +453,7 @@ function ringGapPx(c = S.cam, py = S.player.y) { const r = camR(c); return (VIEW
 function shadowCenter(a) { const ang = Math.atan2(TANK_POS.y - BOSS_POS.y, TANK_POS.x - BOSS_POS.x), L = a.def.length / 2; return { x: TANK_POS.x + Math.cos(ang) * L, y: TANK_POS.y + Math.sin(ang) * L }; }
 function updateCamera(dt, t) {
   const c = S.cam, p = S.player, mob = MOBILE.on;
-  if (!cameraOn()) { c.zoom = fitZoom(); c.x = FIELD.w / 2; c.y = FIELD.h / 2; S.lowD = 0; S.tiltD = 0; S.tc = null; S.punch = null; S.punchNow = null; return; } // 途中で固定に替えた時も下げ・寄せを残さない(レビュー 1)
+  if (!cameraOn()) { c.zoom = fitZoom(); c.x = FIELD.w / 2; c.y = FIELD.h / 2; S.lowD = 0; S.tiltD = 0; S.aimD = 0; S.aimSoft = 0; S.tc = null; S.punch = null; S.punchNow = null; return; } // 途中で固定に替えた時も下げ・寄せを残さない(レビュー 1)
   const live = S.attacks.filter((a) => !a.done && t >= a.teleTime && a.geo);
   const shadow = live.find((a) => a.def.shape === 'tankshadow');
   const big = !shadow && live.find((a) => bigSafePoint(a)); // 大移動の予兆の間も大技と同じに(camera 2 章、D160)
@@ -457,7 +507,7 @@ function updateCamera(dt, t) {
     camCapStep(c, ox, oy, dt, t);
   }
   c.prevPy = p.y;
-  updateCamFx(dt, t, live.length > 0 && !!(shadow || big));
+  updateCamFx(dt, t, live.length > 0 && !!(shadow || big), live.length > 0);
 }
 function frozen0(t) { return inCharge(t) || phase === 'countdown'; }
 // プレイヤーが窓の上から anchor の所に映るカメラの中心の y
@@ -465,7 +515,7 @@ function camLowYAt(c, py, anchor) { return py - (anchor - 0.5) * VIEW.h / c.zoom
 // N-6 のボス入れをするか:横向き(PC・横のスマホ)・カメラが動く・予兆が 1 つも無い・動ける時
 function bossFitOn(live, frozen) { return CONFIG.bossFit != null && lowCam() && !(MOBILE.on && MOBILE.portrait) && !live.length && !frozen && ANCHOR_Q == null; }
 // 視点の下げ(N-14)と寄せ(3.4)を進める。bigTele = 大技・大移動の予兆の間(安全な所を見せている間、D162)
-function updateCamFx(dt, t, bigTele) {
+function updateCamFx(dt, t, bigTele, anyTele = false) {
   // 視点の下げ:押している間 d = low × smoothstep(h / lowsec)。離したら時定数 0.25 秒で 0 へ。カメラ固定では 0、揺れを減らす設定では半分。大技の予兆の間は新しく下げない(下がった分は保つ)
   const low = cameraOn() && CONFIG.tiltOff ? (CONFIG.lowView || 0) * (REDUCED_MOTION ? 0.5 : 1) : 0; // 版 0.0.5 は寝たカメラに置き換えた。?tilt=off の時だけ前の下げ
   const ch = S.charging;
@@ -484,6 +534,23 @@ function updateCamFx(dt, t, bigTele) {
   if (tw >= e0) S.tiltD = bigTele ? e0 : Math.min(tw, e0 + dt * tmax * 1.5 / (CONFIG.tiltSec || 1.2)); // 寝る速さの上限 = smoothstep の一番急な所。大技の予兆の間に押し続けても、終わった時に 1 フレームで倒れない(レビュー V005 の 1)
   else S.tiltD = ch && bigTele ? e0 : tw + (e0 - tw) * Math.exp(-dt / 0.25);
   if (!(S.tiltD >= 1e-3)) S.tiltD = 0; // NaN も 0 に
+  // 狙う段(版 0.0.6、N-23、設計書 1.3):押している間 a = aim × smoothstep((h − 0.3) / aimsec)。離したら時定数 0.25 秒で 0 へ。
+  //  上がる速さの上限は傾きと同じ形。大技・大移動の予兆の間は新しく進めない(進んだ分は保つ)。ボスがいない・倒した・ボスが画面の外の時と、
+  //  守る事に当たった時(aimCap)は、同じ速さの上限で下げる(その場で切らない)
+  const amax = tmax > 0 ? (CONFIG.aim || 0) * (REDUCED_MOTION ? 0.5 : 1) : 0, asec = CONFIG.aimSec || 2.5;
+  let aw = 0;
+  if (amax > 0 && ch && S.tiltD > 0 && !S.broken && S.boss.hp > 0) {
+    const T0 = makeTilt(S.tiltD), q = T0 ? tcProj(T0, BOSS_POS.x, BOSS_POS.y) : null;
+    if (q && q.ok && q.x >= 0 && q.x <= VIEW.w && q.y >= 0 && q.y <= VIEW.h) { const u = Math.min(1, Math.max(0, (t - ch.start - AIM_DELAY) / asec)); aw = amax * u * u * (3 - 2 * u); }
+  }
+  aw = Math.min(aw, S.aimCap ?? 1);
+  const a0 = S.aimD || 0, ast = dt * Math.max(amax, 0.5) * 1.5 / asec;
+  if (aw >= a0) S.aimD = bigTele ? a0 : Math.min(aw, a0 + ast);
+  else S.aimD = ch ? Math.max(aw, a0 - ast) : aw + (a0 - aw) * Math.exp(-dt / 0.25);
+  if (!(S.aimD >= 1e-3)) S.aimD = 0; // NaN も 0 に
+  // 予兆の弱め:予兆が 1 つでもある間は 1 へ、無い間は 0 へ(0.4 秒で。出入りで跳ばない)
+  const sw = anyTele ? 1 : 0, s0 = S.aimSoft || 0;
+  S.aimSoft = sw > s0 ? Math.min(sw, s0 + dt / 0.4) : Math.max(sw, s0 - dt / 0.4);
   // 寄せ:k は立ち上がりで 0 → 1、戻りで 1 → 0(どちらも ease-out)
   const pu = S.punch;
   let pk = 0;
@@ -495,7 +562,7 @@ function updateCamFx(dt, t, bigTele) {
   const lim = 0.02 * VIEW.w * 60 * Math.max(dt, 1e-3) / c.zoom, mv = Math.hypot(want2.ox - prev.ox, want2.oy - prev.oy) + Math.abs(want2.z - prev.z) * VIEW.w / 2 / c.zoom;
   const kk = mv > lim ? lim / mv : 1;
   S.punchNow = { z: prev.z + (want2.z - prev.z) * kk, ox: prev.ox + (want2.ox - prev.ox) * kk, oy: prev.oy + (want2.oy - prev.oy) * kk };
-  S.tc = S.tiltD > 0 ? makeTilt(S.tiltD) : null; // 傾き 0 は今の描き方の道(設計書 1.5)
+  S.tc = S.tiltD > 0 ? makeTiltAim(S.tiltD) : null; // 傾き 0 は今の描き方の道(設計書 1.5)。狙う段は 0.0.6
   // 描く時のカメラの 1 フレームの動き(1/60 秒あたりの画面の px。確かめ用)
   const r = camR(), q = toScreen(S.player.x, S.player.y, r), pq = c.prevScr;
   if (pq && dt > 0) { const st = Math.hypot(q.x - pq.x, q.y - pq.y) * (1 / 60) / dt; if (st > (c.maxStepR || 0) && Math.hypot(S.player.x - c.prevP.x, S.player.y - c.prevP.y) < 1e-6) c.maxStepR = st; }
@@ -2836,7 +2903,7 @@ function drawTitleBody(now) {
   g.save(); g.globalCompositeOperation = 'lighter'; g.globalAlpha = 0.15 + 0.25 * pulse; g.drawImage(GRID_GLOW, 100, 120, W - 200, H - 240); g.restore();
   g.drawImage(VIGNETTE, 0, 0);
   glow(g, W / 2, 200, 260, 'rgba(255,61,242,0.5)', 0.25 + 0.2 * pulse);
-  neonText('音ゲー × RPG', W / 2, 150, C.ally, 54);
+  neonText('mgcar', W / 2, 150, C.ally, 54); // 名前(N-25、版 0.0.6)
   neonText('MOCK', W / 2, 206, C.boss, 26);
   neonText(chart?.header.title || songId, W / 2, 246, C.text, minPx(18, 12)); // 12 CSS px 以上(T29c)
   // 説明(T29c で今の決まりに直した。青い帯・紫の帯は D172 でレーンから消したので消した)。文字は全部 12 CSS px 以上(横向きのスマホは画面が縮むので大きくなる)
@@ -3131,7 +3198,7 @@ function drawArena() {
 
   // 床(カメラの中)
   const vs0 = viewScale;
-  if (S.tiltD > 0 && cameraOn()) S.tc = makeTilt(S.tiltD); // 描くたびに今の窓で作り直す(一時停止の間に縦横を替えた時に古い写しで描かない。V005-debug の A)
+  if (S.tiltD > 0 && cameraOn()) S.tc = makeTiltAim(S.tiltD); // 描くたびに今の窓で作り直す(一時停止の間に縦横を替えた時に古い写しで描かない。V005-debug の A)
   const TC = S.tc && cameraOn() ? S.tc : null; TILT = TC; // 寝たカメラ(版 0.0.5)。null なら今の描き方のまま
   const tk = updateTurnK(t);
   if (TC) drawTiltFloor(TC, t, beat, sec, chg, pulse, tk); // 床・予兆・着弾・足元の輪を板に描いて遠近で写す、空と霧(設計書 1.2・1.4)
@@ -3159,7 +3226,7 @@ function drawArena() {
     drawBoss(t, beat, pulse);
     if (lk > 0) glow(g, BOSS_POS.x, BOSS_POS.y, BOSS_R * 2.6 * bossGlowK(), 'rgba(255,255,255,0.95)', 0.8 * lk);
     g.restore(); });
-  standAt(TANK_POS.x, TANK_POS.y, () => drawTank(t, pulse));
+  { const ta = TC ? tankFadeA(TC) : 1; standAt(TANK_POS.x, TANK_POS.y, () => { if (ta < 1) { g.save(); g.globalAlpha *= ta; drawTank(t, pulse); g.restore(); } else drawTank(t, pulse); }); } // 寝た写しでボスの手前に重なる時は薄く(V006-6 の答え)
   fx.drawWorld(g, TC ? (x, y) => tcProj(TC, x, y) : null);
   if (TC) standAt(S.player.x, S.player.y, () => drawPlayer(t, pulse, chg, 'stand')); // 足元の輪などは床の板に描いた
   else drawPlayer(t, pulse, chg);
@@ -3281,6 +3348,19 @@ function drawBoss(t, beat, pulse) {
   g.restore();
 }
 
+// 寝た写しで、手前のタンクがボスの絵に重なる分だけ薄くする(0.45 まで)。狙う段でボスが窓の真ん中に来ると、
+//  ボスと同じ x に立つタンクがいつも手前に重なるため(V006-6 の答え「少しずらすか見る」。カメラをずらすだけでは
+//  ボスが真ん中から大きく外れるまで離れないので、薄くする形にした)。重なりは続いた値なので、ちらつかない
+function tankFadeA(T) {
+  const qb = tcProj(T, BOSS_POS.x, BOSS_POS.y), qt = tcProj(T, TANK_POS.x, TANK_POS.y);
+  if (!qb.ok || !qt.ok) return 1;
+  const hk = 1 + TILT_HK * T.d, bk = BOSS_R * bossK() * qb.k;
+  const b = { x0: qb.x - bk, x1: qb.x + bk, y0: qb.y - 1.6 * bk * hk, y1: qb.y + 0.9 * bk };
+  const tw = 22 * qt.k, th = 50 * qt.k * hk, tb = { x0: qt.x - tw, x1: qt.x + tw, y0: qt.y - th, y1: qt.y };
+  const ov = Math.max(0, Math.min(b.x1, tb.x1) - Math.max(b.x0, tb.x0)) * Math.max(0, Math.min(b.y1, tb.y1) - Math.max(b.y0, tb.y0));
+  const fr = ov / ((tb.x1 - tb.x0) * (tb.y1 - tb.y0) || 1);
+  return 1 - 0.55 * Math.min(1, fr * 1.5) * Math.min(1, T.d * 2) * Math.min(1, (T.aim || 0) * 2); // 狙う量で効かせる(?aim=0・寝る段だけの間は 0.0.5 と同じ濃さ。レビュー V006-9 の指摘 1)
+}
 function drawTank(t, pulse) {
   const tp = TANK_POS;
   const faceBoss = Math.atan2(BOSS_POS.y - tp.y, BOSS_POS.x - tp.x);
@@ -3328,6 +3408,21 @@ function noteFlash(t) {
   return best < 0.15 ? 1 - best / 0.15 : 0;
 }
 const laneHintText = () => (input.source === 'touch' ? '棒が真ん中の枠に重なったら押す' : '棒が真ん中の枠に重なったら Z'); // D178
+// 遊び方の字(的の右)。右の縁(ストックの ×N があればその左)を超える時だけ 2 行に折る(N-27、版 0.0.6。字は 12 px の下限のまま縮めない)
+function drawLaneHint(L, hitX, zoneNow) {
+  const text = laneHintText(), size = minPx(12, 12), x = hitX + 22;
+  g.font = `bold ${size}px sans-serif`;
+  let right = L.x + L.w - 8;
+  if (stockOn() && !zoneNow) { g.font = `bold ${minPx(16, 12) * 1.25}px sans-serif`; right = L.x + L.w - 10 - g.measureText(`×${Math.min(999, S.stock)}`).width - 8; g.font = `bold ${size}px sans-serif`; }
+  if (x + g.measureText(text).width <= right) { smallText(text, x, L.y + 10, C.text, size, 'left', 'bold'); return; }
+  // 折る所:入る一番長い前の部分。「に」「ら」の後ろで折れれば、そこを先に使う
+  let cut = 1;
+  for (let i = 1; i < text.length; i++) if (x + g.measureText(text.slice(0, i)).width <= right) cut = i;
+  const soft = Math.max(text.lastIndexOf('に', cut - 1), text.lastIndexOf('ら', cut - 1));
+  if (soft >= 2) cut = soft + 1;
+  smallText(text.slice(0, cut), x, L.y + 10, C.text, size, 'left', 'bold');
+  smallText(text.slice(cut).trim(), x, L.y + 10 + size + 3, C.text, size, 'left', 'bold');
+}
 // 予兆の塗り(出ていて、まだ着弾していない)が自機の場所に重なっているか
 function telegraphOverPlayer(t) {
   const p = S.player;
@@ -3983,7 +4078,7 @@ function drawLane() {
   // 曲の始め 4 小節は的の右に 1 行(最初に遊ぶ時だけ。遊び方の説明なので文字のまま)
   if (laneHintOn) {
     const b4 = chart.measureStart[4] ?? Infinity;
-    if (beatAt(t) < b4) smallText(laneHintText(), hitX + 22, L.y + 10, C.text, minPx(12, 12), 'left', 'bold');
+    if (beatAt(t) < b4) drawLaneHint(L, hitX, zoneNow);
     else { laneHintOn = false; lsSet('mockLaneHintSeen', '1'); }
   }
   // キーボード:アビリティの合図はキーの絵 [X] だけ(押している間は光る、◎ の拍で強く光る)。的の下。MP 不足の MP 40 は知らせなので文字で

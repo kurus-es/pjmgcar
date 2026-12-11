@@ -1,6 +1,6 @@
 {
-  "name": "音ゲー×RPG モック",
-  "short_name": "音ゲーRPG",
+  "name": "mgcar",
+  "short_name": "mgcar",
   "start_url": "./index.html",
   "scope": "./",
   "display": "fullscreen",

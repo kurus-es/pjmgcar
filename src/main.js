@@ -2902,7 +2902,7 @@ function drawTitleBody(now) {
   g.save(); g.globalCompositeOperation = 'lighter'; g.globalAlpha = 0.15 + 0.25 * pulse; g.drawImage(GRID_GLOW, 100, 120, W - 200, H - 240); g.restore();
   g.drawImage(VIGNETTE, 0, 0);
   glow(g, W / 2, 200, 260, 'rgba(255,61,242,0.5)', 0.25 + 0.2 * pulse);
-  neonText('音ゲー × RPG', W / 2, 150, C.ally, 54);
+  neonText('mgcar', W / 2, 150, C.ally, 54); // 名前(N-25、版 0.0.6)
   neonText('MOCK', W / 2, 206, C.boss, 26);
   neonText(chart?.header.title || songId, W / 2, 246, C.text, minPx(18, 12)); // 12 CSS px 以上(T29c)
   // 説明(T29c で今の決まりに直した。青い帯・紫の帯は D172 でレーンから消したので消した)。文字は全部 12 CSS px 以上(横向きのスマホは画面が縮むので大きくなる)
@@ -3225,7 +3225,7 @@ function drawArena() {
     drawBoss(t, beat, pulse);
     if (lk > 0) glow(g, BOSS_POS.x, BOSS_POS.y, BOSS_R * 2.6 * bossGlowK(), 'rgba(255,255,255,0.95)', 0.8 * lk);
     g.restore(); });
-  standAt(TANK_POS.x, TANK_POS.y, () => drawTank(t, pulse));
+  { const ta = TC ? tankFadeA(TC) : 1; standAt(TANK_POS.x, TANK_POS.y, () => { if (ta < 1) { g.save(); g.globalAlpha *= ta; drawTank(t, pulse); g.restore(); } else drawTank(t, pulse); }); } // 寝た写しでボスの手前に重なる時は薄く(V006-6 の答え)
   fx.drawWorld(g, TC ? (x, y) => tcProj(TC, x, y) : null);
   if (TC) standAt(S.player.x, S.player.y, () => drawPlayer(t, pulse, chg, 'stand')); // 足元の輪などは床の板に描いた
   else drawPlayer(t, pulse, chg);
@@ -3347,6 +3347,19 @@ function drawBoss(t, beat, pulse) {
   g.restore();
 }
 
+// 寝た写しで、手前のタンクがボスの絵に重なる分だけ薄くする(0.45 まで)。狙う段でボスが窓の真ん中に来ると、
+//  ボスと同じ x に立つタンクがいつも手前に重なるため(V006-6 の答え「少しずらすか見る」。カメラをずらすだけでは
+//  ボスが真ん中から大きく外れるまで離れないので、薄くする形にした)。重なりは続いた値なので、ちらつかない
+function tankFadeA(T) {
+  const qb = tcProj(T, BOSS_POS.x, BOSS_POS.y), qt = tcProj(T, TANK_POS.x, TANK_POS.y);
+  if (!qb.ok || !qt.ok) return 1;
+  const hk = 1 + TILT_HK * T.d, bk = BOSS_R * bossK() * qb.k;
+  const b = { x0: qb.x - bk, x1: qb.x + bk, y0: qb.y - 1.6 * bk * hk, y1: qb.y + 0.9 * bk };
+  const tw = 22 * qt.k, th = 50 * qt.k * hk, tb = { x0: qt.x - tw, x1: qt.x + tw, y0: qt.y - th, y1: qt.y };
+  const ov = Math.max(0, Math.min(b.x1, tb.x1) - Math.max(b.x0, tb.x0)) * Math.max(0, Math.min(b.y1, tb.y1) - Math.max(b.y0, tb.y0));
+  const fr = ov / ((tb.x1 - tb.x0) * (tb.y1 - tb.y0) || 1);
+  return 1 - 0.55 * Math.min(1, fr * 1.5) * Math.min(1, T.d * 2);
+}
 function drawTank(t, pulse) {
   const tp = TANK_POS;
   const faceBoss = Math.atan2(BOSS_POS.y - tp.y, BOSS_POS.x - tp.x);
@@ -3394,6 +3407,21 @@ function noteFlash(t) {
   return best < 0.15 ? 1 - best / 0.15 : 0;
 }
 const laneHintText = () => (input.source === 'touch' ? '棒が真ん中の枠に重なったら押す' : '棒が真ん中の枠に重なったら Z'); // D178
+// 遊び方の字(的の右)。右の縁(ストックの ×N があればその左)を超える時だけ 2 行に折る(N-27、版 0.0.6。字は 12 px の下限のまま縮めない)
+function drawLaneHint(L, hitX, zoneNow) {
+  const text = laneHintText(), size = minPx(12, 12), x = hitX + 22;
+  g.font = `bold ${size}px sans-serif`;
+  let right = L.x + L.w - 8;
+  if (stockOn() && !zoneNow) { g.font = `bold ${minPx(16, 12) * 1.25}px sans-serif`; right = L.x + L.w - 10 - g.measureText(`×${Math.min(999, S.stock)}`).width - 8; g.font = `bold ${size}px sans-serif`; }
+  if (x + g.measureText(text).width <= right) { smallText(text, x, L.y + 10, C.text, size, 'left', 'bold'); return; }
+  // 折る所:入る一番長い前の部分。「に」「ら」の後ろで折れれば、そこを先に使う
+  let cut = 1;
+  for (let i = 1; i < text.length; i++) if (x + g.measureText(text.slice(0, i)).width <= right) cut = i;
+  const soft = Math.max(text.lastIndexOf('に', cut - 1), text.lastIndexOf('ら', cut - 1));
+  if (soft >= 2) cut = soft + 1;
+  smallText(text.slice(0, cut), x, L.y + 10, C.text, size, 'left', 'bold');
+  smallText(text.slice(cut).trim(), x, L.y + 10 + size + 3, C.text, size, 'left', 'bold');
+}
 // 予兆の塗り(出ていて、まだ着弾していない)が自機の場所に重なっているか
 function telegraphOverPlayer(t) {
   const p = S.player;
@@ -4049,7 +4077,7 @@ function drawLane() {
   // 曲の始め 4 小節は的の右に 1 行(最初に遊ぶ時だけ。遊び方の説明なので文字のまま)
   if (laneHintOn) {
     const b4 = chart.measureStart[4] ?? Infinity;
-    if (beatAt(t) < b4) smallText(laneHintText(), hitX + 22, L.y + 10, C.text, minPx(12, 12), 'left', 'bold');
+    if (beatAt(t) < b4) drawLaneHint(L, hitX, zoneNow);
     else { laneHintOn = false; lsSet('mockLaneHintSeen', '1'); }
   }
   // キーボード:アビリティの合図はキーの絵 [X] だけ(押している間は光る、◎ の拍で強く光る)。的の下。MP 不足の MP 40 は知らせなので文字で

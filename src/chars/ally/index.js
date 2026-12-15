@@ -11,6 +11,8 @@
 // 読み込みの時は何も描かない・DOM に触らない(設計書 1.4)。
 import { PLAYER } from './player.js';
 import { TANK } from './tank.js';
+import { createFlat } from './flat.js'; // 版 0.0.7 の見本 A・B(平たいドット絵)
+import { chibiDefs } from './chibi.js'; // 版 0.0.7 の見本 C(積み上げのまま 2 頭身)
 
 export const CONTRACT = 1;
 
@@ -68,9 +70,17 @@ function buildAtlas(def) {
   return cnv;
 }
 
-export function createAlly(kind) {
+// style:版 0.0.7 の見本(設計書 1.3)。'a'・'b' = 平たいドット絵、'c' = 積み上げの 2 頭身、ほか(old・空・変な値)= 今の絵
+export const ALLY_STYLES = ['a', 'b', 'c'];
+export function createAlly(kind, style) {
+  const st = ALLY_STYLES.includes(style) ? style : 'old';
+  const k = kind === 'tank' ? 'tank' : 'player';
+  if (st === 'a' || st === 'b') return createFlat(kind, st, SHADOW[k], toRed, hex);
+  return createStack(kind, st === 'c' ? chibiDefs()[k] : (k === 'tank' ? TANK : PLAYER));
+}
+
+function createStack(kind, def) {
   const isTank = kind === 'tank';
-  const def = isTank ? TANK : PLAYER;
   const [W, D] = def.size, H = def.layers.length, vox = def.voxel, hip = def.hip ?? 0;
   const [shX, shY] = SHADOW[isTank ? 'tank' : 'player'];
   let atlas = null, failed = false;

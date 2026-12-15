@@ -36,7 +36,8 @@ const HEIGHT_K = 1.0;
 const charHK = () => { const d = S && cameraOn() ? S.lowD || 0 : 0, e = S && S.tc && cameraOn() ? S.tc.d : 0; return HEIGHT_K * (1 + 2 * d) / (1 - d) * (1 + TILT_HK * e); };
 // 寝たカメラ(版 0.0.5)ではキャラの背を伸ばす:傾き 1 で 1 + TILT_HK 倍(設計書 1.5。立て札は縦に縮まないので / sy は無い)
 const TILT_HK = 1.5;
-const bossArt = createBoss({ r: BOSS_R }), playerArt = createAlly('player'), tankArt = createAlly('tank');
+const ALLY_Q = (new URLSearchParams(location.search).get('ally') || '').toLowerCase(); // ?ally=a|b|c で味方の絵の見本(版 0.0.7、設計書 1.3)。old・空・変な値は今の絵
+const bossArt = createBoss({ r: BOSS_R }), playerArt = createAlly('player', ALLY_Q), tankArt = createAlly('tank', ALLY_Q);
 let tankGuard = 0, tankGuardT = null; // タンクの構え(0.2 秒で寄せる、7.2 の 4)
 // フィールドの 1 px が画面の何ドットか(7.2 の 7。Node の確かめ道具では getTransform が値を返さないので 1)
 function artPx() { const m = g.getTransform?.(); return m ? Math.hypot(m.a, m.b) || 1 : 1; }

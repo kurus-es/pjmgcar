@@ -1,6 +1,6 @@
 // モックの調整値。仕様は docs/spec/combat.md(9 章に一覧)。「仮」の値は触って調整してよい。
 // 画面に出す版の番号(N-20、設計書 2 章)。版を上げる時はこの 1 行だけを替える
-export const GAME_VERSION = '0.0.6';
+export const GAME_VERSION = '0.0.7';
 export const CONFIG = {
   // 判定オフセット(ms)。正の値 = 入力を「遅れて押しがち」とみなして早めに補正する
   // ゲーム中に [ / ] で ±5ms 調整でき、localStorage に保存される
@@ -66,6 +66,7 @@ export const CONFIG = {
   // 版 0.0.4 の大きさ(V004-design 1 章)。絵だけ大きくする(当たり・BOSS_R・playerRadius は変えない)
   bossScale: 2.0, // ボスの絵の倍率(?boss=1.0〜2.2、N-12。版 0.0.6 で 1.6 → 2.0、N-24)
   meScale: 1.4, // 自キャラの絵の倍率(?me=1.0〜2.0、N-13)
+  allySize: 1, // 味方(自機・タンク)の平たい絵の背の倍率(?allysize=0.8〜1.5、版 0.0.7 設計書 1.3。?ally=old には効かない)
   // カメラ(V004-design 1.3・1.4・3.4)
   lowView: 0.15, // アビリティを押している間の視点の下げ(床の縦の縮み)の最大。0 で切れる(?low=0〜0.3、N-14)
   lowSec: 1.2, // 下がり切るまでの秒(?lowsec=0.2〜5)
@@ -236,6 +237,7 @@ export function applyV004Params(q) {
   CONFIG.zoneGraceMs = urlNum(q, 'zonegrace', CONFIG.zoneGraceMs, 0, 600);
   CONFIG.bossScale = urlNum(q, 'boss', CONFIG.bossScale, 1, 2.2);
   CONFIG.meScale = urlNum(q, 'me', CONFIG.meScale, 1, 2);
+  CONFIG.allySize = urlNum(q, 'allysize', CONFIG.allySize, 0.8, 1.5);
   CONFIG.lowView = urlNum(q, 'low', CONFIG.lowView, 0, 0.3);
   CONFIG.lowSec = urlNum(q, 'lowsec', CONFIG.lowSec, 0.2, 5);
   const bf = (q.get('bossfit') || '').toLowerCase();

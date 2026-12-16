@@ -36,8 +36,8 @@ const HEIGHT_K = 1.0;
 const charHK = () => { const d = S && cameraOn() ? S.lowD || 0 : 0, e = S && S.tc && cameraOn() ? S.tc.d : 0; return HEIGHT_K * (1 + 2 * d) / (1 - d) * (1 + TILT_HK * e); };
 // 寝たカメラ(版 0.0.5)ではキャラの背を伸ばす:傾き 1 で 1 + TILT_HK 倍(設計書 1.5。立て札は縦に縮まないので / sy は無い)
 const TILT_HK = 1.5;
-const ALLY_Q = (new URLSearchParams(location.search).get('ally') || '').toLowerCase(); // ?ally=a|b|c で味方の絵の見本(版 0.0.7、設計書 1.3)。old・空・変な値は今の絵
-const bossArt = createBoss({ r: BOSS_R }), playerArt = createAlly('player', ALLY_Q), tankArt = createAlly('tank', ALLY_Q);
+const ALLY_Q = (new URLSearchParams(location.search).get('ally') || '').toLowerCase(); // ?ally=old で 0.0.6 までの味方の絵(版 0.0.7、設計書 1.4)。ほかは平たいドット絵
+const bossArt = createBoss({ r: BOSS_R }), playerArt = createAlly('player', ALLY_Q, () => CONFIG.allySize), tankArt = createAlly('tank', ALLY_Q, () => CONFIG.allySize);
 let tankGuard = 0, tankGuardT = null; // タンクの構え(0.2 秒で寄せる、7.2 の 4)
 // フィールドの 1 px が画面の何ドットか(7.2 の 7。Node の確かめ道具では getTransform が値を返さないので 1)
 function artPx() { const m = g.getTransform?.(); return m ? Math.hypot(m.a, m.b) || 1 : 1; }
@@ -353,8 +353,8 @@ const AIM_EDGE = 24; // 自キャラの足元と頭を窓の縁からこれだ�
 const AIM_FOOT_MAX = 0.86; // 足元はこれより下(窓の上からの割合)へ寄せない
 const AIM_BOSS_Y = 1 / 3; // ボスの立つ点をここ(窓の上からの割合)まで上から下ろしてよい
 const AIM_TELE_ZOOM = 0.1; // 予兆がある間のズームの効きの上限(1.1 倍)
-// 自キャラの頭の高さ(フィールドの px):絵(player.js、19 マス × 1.5 px の背を寝た分 hk 倍 + 足元の 9)× meScale(レビュー V006-9 の指摘 5)
-const aimHead = (hk) => (28.5 * hk + 9) * (CONFIG.meScale || 1);
+// 自キャラの頭の高さ(フィールドの px):絵の背(部品の info.height。積み上げの絵は寝た分 hk 倍に伸びる、平たい絵は伸びない)+ 足元の 9)× meScale(レビュー V006-9 の指摘 5、設計書 1.4)
+const aimHead = (hk) => { const i = playerArt.info || {}, h = Number.isFinite(i.height) ? i.height : 28.5; return ((i.stretch === false ? h : h * hk) + 9) * (CONFIG.meScale || 1); };
 function aimFoot(d, a, s, P, f, cx, cy, phi1, ax, ay, Dp) {
   const za = Math.max(0, (CONFIG.aimZoom || 1) - 1) * a, zf = 1 + za * (1 - s) + Math.min(za, AIM_TELE_ZOOM) * s; // 大きさ:焦点を zf 倍
   const ah = a * (1 - 0.5 * s); // 横・縦の寄せ(予兆の間は半分)

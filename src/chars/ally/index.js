@@ -9,10 +9,10 @@
 // 帳の横 = 層、縦 = ポーズ(base・walkA・walkB・attack・guard)× 色の版(ふつう・赤)。1 マス = 帳の 1 ドット。
 // 描く時は層ごとに translate → rotate(face) → drawImage(voxel 倍)。ぼかさない(8 ビットの見た目)。
 // 読み込みの時は何も描かない・DOM に触らない(設計書 1.4)。
+// 版 0.0.7:ふだんは平たいドット絵の立ち絵(flat.js)。この積み上げの絵は ?ally=old の時だけ(createStack)。
 import { PLAYER } from './player.js';
 import { TANK } from './tank.js';
-import { createFlat } from './flat.js'; // 版 0.0.7 の見本 A・B(平たいドット絵)
-import { chibiDefs } from './chibi.js'; // 版 0.0.7 の見本 C(積み上げのまま 2 頭身)
+import { createFlat } from './flat.js'; // 版 0.0.7 の絵(平たいドット絵の立ち絵、見本 B)
 
 export const CONTRACT = 1;
 
@@ -70,13 +70,12 @@ function buildAtlas(def) {
   return cnv;
 }
 
-// style:版 0.0.7 の見本(設計書 1.3)。'a'・'b' = 平たいドット絵、'c' = 積み上げの 2 頭身、ほか(old・空・変な値)= 今の絵
-export const ALLY_STYLES = ['a', 'b', 'c'];
-export function createAlly(kind, style) {
-  const st = ALLY_STYLES.includes(style) ? style : 'old';
+// style:版 0.0.7(設計書 1.4)。'old' = 0.0.6 までの積み上げの絵(?ally=old)、ほか(空・変な値も)= 平たいドット絵(既定)
+// size:平たい絵の背の倍率を返す関数(?allysize。積み上げの絵には効かない)
+export function createAlly(kind, style, size) {
   const k = kind === 'tank' ? 'tank' : 'player';
-  if (st === 'a' || st === 'b') return createFlat(kind, st, SHADOW[k], toRed, hex);
-  return createStack(kind, st === 'c' ? chibiDefs()[k] : (k === 'tank' ? TANK : PLAYER));
+  if (style === 'old') return createStack(k, k === 'tank' ? TANK : PLAYER);
+  return createFlat(k, SHADOW[k], toRed, hex, size);
 }
 
 function createStack(kind, def) {
@@ -93,7 +92,8 @@ function createStack(kind, def) {
   }
 
   return {
-    info: { layers: H, size: [W, D], voxel: vox, colors: Object.keys(def.palette).length, name: isTank ? 'タンク(守り手)' : '自機(走り手)' },
+    // height:一番上の層の高さ(px、meScale の前、heightK 1 の時)。stretch:寝たカメラの heightK で伸びる
+    info: { layers: H, size: [W, D], voxel: vox, height: (H - 1) * vox, stretch: true, colors: Object.keys(def.palette).length, name: isTank ? 'タンク(守り手)' : '自機(走り手)' },
     draw(g, s) {
       if (!g || !s || typeof g.save !== 'function') return;
       try { drawBody(g, s); } catch { /* 例外を投げない(設計書 1.4)。描けなかった回は何も描かない */ }

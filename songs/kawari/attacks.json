@@ -1,8 +1,8 @@
 {
   "boss": {
     "name": "Phase Warden",
-    "hp": 41081,
-    "hpEasy": 22803,
+    "hp": 40856,
+    "hpEasy": 20543,
     "hpVeryEasy": 11142,
     "breakLook": "broken"
   },

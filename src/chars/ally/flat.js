@@ -179,7 +179,10 @@ export function createFlat(kind, shadow, toRed, hex, size) {
         const sx0 = FPOSES.indexOf(pose) * W, sy0 = (s.blink ? 1 : 0) * H;
         const px = px0 * sizeK();
         // 拍の頭で少し伸びる(息)。立て札なので heightK(寝たカメラの伸び)は使わない(設計書 1.4)
-        const k = 1 + 0.06 * Math.max(0, Math.min(1, num(s.pulse, 0)));
+        // pop:アビリティを離した時の伸び(main.js の meStretch、1〜1.25)。standSy:カメラが床ごと縦を縮めた倍率(?tilt=off の lowD)。
+        //  絵だけ 1 / standSy 倍に戻す(字の TEXT_SY と同じ考え。影は床なので縮んだまま)。レビュー V007 の指摘 1・2
+        const pop = Math.max(1, Math.min(1.5, num(s.pop, 1))), sy = Math.max(0.5, Math.min(1, num(s.standSy, 1)));
+        const k = (1 + 0.06 * Math.max(0, Math.min(1, num(s.pulse, 0)))) * pop / sy;
         const dw = W * px, dh = H * px * k, foot = Math.min(shY, 2 * px);
         // 攻撃:当てた直後 0.15 秒、上ほど atkDir の横へ寄せる(足元は動かさない)
         const atk = num(s.atk, 99), lean = atk >= 0 && atk < 0.15 ? 2 * (1 - atk / 0.15) : 0;

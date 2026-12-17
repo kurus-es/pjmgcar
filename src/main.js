@@ -36,7 +36,8 @@ const HEIGHT_K = 1.0;
 const charHK = () => { const d = S && cameraOn() ? S.lowD || 0 : 0, e = S && S.tc && cameraOn() ? S.tc.d : 0; return HEIGHT_K * (1 + 2 * d) / (1 - d) * (1 + TILT_HK * e); };
 // 寝たカメラ(版 0.0.5)ではキャラの背を伸ばす:傾き 1 で 1 + TILT_HK 倍(設計書 1.5。立て札は縦に縮まないので / sy は無い)
 const TILT_HK = 1.5;
-const bossArt = createBoss({ r: BOSS_R }), playerArt = createAlly('player'), tankArt = createAlly('tank');
+const ALLY_Q = (new URLSearchParams(location.search).get('ally') || '').toLowerCase(); // ?ally=old で 0.0.6 までの味方の絵(版 0.0.7、設計書 1.4)。ほかは平たいドット絵
+const bossArt = createBoss({ r: BOSS_R }), playerArt = createAlly('player', ALLY_Q, () => CONFIG.allySize), tankArt = createAlly('tank', ALLY_Q, () => CONFIG.allySize);
 let tankGuard = 0, tankGuardT = null; // タンクの構え(0.2 秒で寄せる、7.2 の 4)
 // フィールドの 1 px が画面の何ドットか(7.2 の 7。Node の確かめ道具では getTransform が値を返さないので 1)
 function artPx() { const m = g.getTransform?.(); return m ? Math.hypot(m.a, m.b) || 1 : 1; }
@@ -352,8 +353,8 @@ const AIM_EDGE = 24; // 自キャラの足元と頭を窓の縁からこれだ�
 const AIM_FOOT_MAX = 0.86; // 足元はこれより下(窓の上からの割合)へ寄せない
 const AIM_BOSS_Y = 1 / 3; // ボスの立つ点をここ(窓の上からの割合)まで上から下ろしてよい
 const AIM_TELE_ZOOM = 0.1; // 予兆がある間のズームの効きの上限(1.1 倍)
-// 自キャラの頭の高さ(フィールドの px):絵(player.js、19 マス × 1.5 px の背を寝た分 hk 倍 + 足元の 9)× meScale(レビュー V006-9 の指摘 5)
-const aimHead = (hk) => (28.5 * hk + 9) * (CONFIG.meScale || 1);
+// 自キャラの頭の高さ(フィールドの px):絵の背(部品の info.height。積み上げの絵は寝た分 hk 倍に伸びる、平たい絵は伸びない)+ 足元の 9)× meScale(レビュー V006-9 の指摘 5、設計書 1.4)
+const aimHead = (hk) => { const i = playerArt.info || {}, h = Number.isFinite(i.height) ? i.height : 28.5; return ((i.stretch === false ? h : h * hk) + 9) * (CONFIG.meScale || 1); };
 function aimFoot(d, a, s, P, f, cx, cy, phi1, ax, ay, Dp) {
   const za = Math.max(0, (CONFIG.aimZoom || 1) - 1) * a, zf = 1 + za * (1 - s) + Math.min(za, AIM_TELE_ZOOM) * s; // 大きさ:焦点を zf 倍
   const ah = a * (1 - 0.5 * s); // 横・縦の寄せ(予兆の間は半分)
@@ -3354,9 +3355,9 @@ function drawBoss(t, beat, pulse) {
 function tankFadeA(T) {
   const qb = tcProj(T, BOSS_POS.x, BOSS_POS.y), qt = tcProj(T, TANK_POS.x, TANK_POS.y);
   if (!qb.ok || !qt.ok) return 1;
-  const hk = 1 + TILT_HK * T.d, bk = BOSS_R * bossK() * qb.k;
+  const hk = 1 + TILT_HK * T.d, bk = BOSS_R * bossK() * qb.k; // タンクの箱の背:平たい絵は伸びないので絵の背 + 足元の下の 6(レビュー V007 の指摘 4)。積み上げの絵は前のとおり 50 × hk
   const b = { x0: qb.x - bk, x1: qb.x + bk, y0: qb.y - 1.6 * bk * hk, y1: qb.y + 0.9 * bk };
-  const tw = 22 * qt.k, th = 50 * qt.k * hk, tb = { x0: qt.x - tw, x1: qt.x + tw, y0: qt.y - th, y1: qt.y };
+  const ti = tankArt.info || {}, tw = 22 * qt.k, th = (ti.stretch === false && Number.isFinite(ti.height) ? ti.height + 6 : 50 * hk) * qt.k, tb = { x0: qt.x - tw, x1: qt.x + tw, y0: qt.y - th, y1: qt.y };
   const ov = Math.max(0, Math.min(b.x1, tb.x1) - Math.max(b.x0, tb.x0)) * Math.max(0, Math.min(b.y1, tb.y1) - Math.max(b.y0, tb.y0));
   const fr = ov / ((tb.x1 - tb.x0) * (tb.y1 - tb.y0) || 1);
   return 1 - 0.55 * Math.min(1, fr * 1.5) * Math.min(1, T.d * 2) * Math.min(1, (T.aim || 0) * 2); // 狙う量で効かせる(?aim=0・寝る段だけの間は 0.0.5 と同じ濃さ。レビュー V006-9 の指摘 1)
@@ -3370,7 +3371,7 @@ function drawTank(t, pulse) {
   const dt = tankGuardT === null ? 0 : Math.min(0.1, Math.max(0, t - tankGuardT)); tankGuardT = t;
   tankGuard += Math.max(-dt / 0.2, Math.min(dt / 0.2, want - tankGuard));
   tankArt.draw(g, { x: tp.x, y: tp.y, face: faceBoss + Math.PI / 2, t, beat: beatAt(t), pulse, moving: false, atk: 99, atkDir: faceBoss,
-    blink: false, guard: tankGuard, alpha: 1, heightK: charHK(), pxScale: artPx() });
+    blink: false, guard: tankGuard, alpha: 1, heightK: charHK(), pxScale: artPx(), standSy: TEXT_SY }); // 床の縦の縮みの戻し(レビュー V007 の指摘 2)
 }
 
 // アクセント禁止の間か(ノーツ外の直後 accentLockMs)
@@ -3606,7 +3607,8 @@ function drawPlayer(t, pulse, locked, part = 'all') {
   glow(g, p.x, p.y, 38, blink ? 'rgba(255,64,96,0.9)' : 'rgba(63,240,255,0.8)', 0.35 + 0.25 * pulse);
   g.save(); scaleAt(p.x, p.y, CONFIG.meScale || 1); // 自キャラの絵だけ大きく(N-13、1.2)。当たり・拍リングは今の大きさ
   playerArt.draw(g, { x: p.x, y: p.y, face: p.face || 0, t, beat: beatAt(t), pulse, moving: !!p.moving, atk: Math.max(0, t - S.allyAtkAt),
-    atkDir: Math.atan2(BOSS_POS.y - p.y, BOSS_POS.x - p.x), blink, guard: 0, alpha: 1, heightK: charHK() * meStretch(t), pxScale: artPx() });
+    atkDir: Math.atan2(BOSS_POS.y - p.y, BOSS_POS.x - p.x), blink, guard: 0, alpha: 1, heightK: charHK() * meStretch(t), pxScale: artPx(),
+    pop: meStretch(t), standSy: TEXT_SY }); // 平たい絵(heightK を使わない)へ:離した時の伸び・床の縦の縮みの戻し(レビュー V007 の指摘 1・2)
   g.restore();
   if (hop) g.restore();
   }

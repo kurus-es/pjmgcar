@@ -66,6 +66,8 @@ const ANCHOR_Q = (() => { // ?anchor=0.5〜0.95:プレイヤーを映す高さ(�
   const x = Number(v); if (Number.isFinite(x) && x >= 0.5 && x <= 0.95) return x;
   console.warn(`?anchor=${v} は 0.5〜0.95 の外なので標準(縦 0.86・横 0.70)を使う`); return null;
 })();
+// N-35(版 0.0.8 設計書 3.2):やられの見本。?wreck=a(HP 1/2・1/4 の段で傷・赤み・オイル)/ b(倒れた後だけ赤み・オイル)。ほかは今の見た目
+const WRECK = ((q) => (q === 'a' || q === 'b' ? q : ''))((params.get('wreck') || '').trim().toLowerCase());
 const BREAK_Q = (params.get('breaklook') || '').toLowerCase(); // ?breaklook=broken / rage / shadow で倒した後の姿を上書き(確かめ用、D175)
 const ORIENT_Q = (params.get('orient') || '').toLowerCase(); // ?orient=portrait / landscape で向きを決め打ち(portrait 1 章)。portrait は PC でもスマホの縦の配置にする
 const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
@@ -252,7 +254,7 @@ function newState() {
       beats: 0, accents: 0, accentTotal: bonusNotes.length, offs: 0, doubles: 0, locked: 0, merged: 0,
       releases: { just: 0, quarter: 0, loose: 0, bonus: 0 }, maxN: 0, hurt: 0,
       bonus: { total: 0, pressed: 0, released: 0, dmg: [] }, // ボーナスノーツ(D189):数・押せた・◎ で離せた・1 回ごとの与ダメ
-      stock: { hit: 0, miss: 0, auto: 0, zoneExit: 0, spent: 0, spentZone: 0, fumbles: 0, stockDmg: 0, zoneDmg: 0, zoneEmpty: 0, zoneTail: 0, autoDmg: 0 }, // ストック(T30):増えた(合わせた・見逃した・自動・区域を出た)・使った(区域の外 / 中)・ファンブル・ダメージ
+      stock: { hit: 0, miss: 0, auto: 0, zoneExit: 0, spent: 0, spentZone: 0, fumbles: 0, stockDmg: 0, zoneDmg: 0, zoneEmpty: 0, zoneTail: 0, autoDmg: 0, mpSpent: 0, mpDmg: 0, keepMiss: 0, keep: {} }, // ストック(T30):増えた(合わせた・見逃した・自動・区域を出た)・使った(区域の外 / 中)・ファンブル・ダメージ
       devs: [], // 当たった攻撃の符号つきのずれ(秒。負 = 早い = FAST)
       multSum: 0, multCount: 0, // 攻撃の判定ごとの倍率の平均用
       mInc: { 1: 0, 2: 0, 4: 0 }, // m の増え方ごとの回数(+1 連打ミス / +2 強 / +4 最強)
@@ -1030,6 +1032,21 @@ function markGreens(st) {
 }
 // ---------- 攻撃回数(ストック)(stock.md、D205〜D208)----------
 const stockOn = () => CONFIG.stockMode !== false && CONFIG.offBeatMode === 'notes';
+// N-33・N-34(版 0.0.8、設計書 2.1):ノーツの外の押しを、ストックか MP で 1.0 倍の攻撃にしてコンボを保つ。?offkeep=off で前の決まり
+const offKeepOn = () => stockOn() && CONFIG.offKeep !== false;
+//  使える物が無ければ null(呼ぶ側が前のとおりコンボを切る)。ボスの HP 0 の後は、使える物が無くても切らない(miss・ダメージ 0)
+function offKeepAttack(t, d, sec, from) {
+  if (!offKeepOn()) return null;
+  let mp = false;
+  if (S.stock > 0) { S.stock--; S.stats.stock.spent++; }
+  else if (S.mp >= CONFIG.offMpCost - EPS) { S.mp = Math.max(0, S.mp - CONFIG.offMpCost); S.stats.stock.mpSpent++; mp = true; }
+  else if (S.broken) { S.stats.stock.keepMiss++; S.stats.offs++; S.stats.grades.OFF++; return { kind: 'keepMiss', d, dmg: 0, from }; } // コンボは増えも切れもしない
+  else return null;
+  const dmg = dealDamage(CONFIG.baseDamage * CONFIG.stockOffCoef * sec, C.gold); // 表示の倍率はかけない(× 1.0)
+  if (mp) S.stats.stock.mpDmg += dmg; else S.stats.stock.stockDmg += dmg;
+  S.stats.stock.keep[from] = (S.stats.stock.keep[from] || 0) + 1;
+  return { kind: 'stock', dmg, zone: false, d, stock: S.stock, mp, from };
+}
 const inZone = (t) => stockOn() && (S.zones || []).some((z) => t >= z.startTime - EPS && t < z.endTime);
 const zoneAt = (t) => (stockOn() ? (S.zones || []).find((z) => t >= z.startTime - EPS && t < z.endTime) || null : null);
 // 区域に入った時:N = その時のストック(区域の中では固める)、X = 区域の 8 分の数、A = 切り上げ(N ÷ X)(D217)
@@ -1451,6 +1468,7 @@ function judgeAttack(t) {
       const zg = (CONFIG.zoneGraceMs || 0) / 1000;
       if (zg > 0 && stockOn() && (S.zones || []).some((z) => (t >= z.endTime - EPS && t < z.endTime + zg) || (t >= z.startTime - zg && t < z.startTime))) { S.stats.stock.zoneTail = (S.stats.stock.zoneTail || 0) + 1; return { kind: 'zoneTail', d: NaN }; }
       S.stats.idle = (S.stats.idle || 0) + 1; // 敵の番の空振り(数えるだけ)
+      { const k = offKeepAttack(t, grid.d, inSection(t) ? CONFIG.sectionRate : 1, 'enemy'); if (k) return { ...k, enemyTurn: true }; } // N-33・N-34(0.0.8)
       S.prevAttackWasOff = true; offBeatPenalty(t, false); S.lastOffAt = t; S.stats.offs++; S.stats.grades.OFF++;
       return { kind: 'off', d: grid.d, dmg: 0, m: S.m, inc: S.lastChain?.at === t ? S.lastChain.inc : 1, reason: 'rest', rapid: false, fumble: false, enemyTurn: true };
     }
@@ -1531,11 +1549,13 @@ function judgeAttack(t) {
       S.stats.stock.stockDmg += dmg; S.stats.stock.zoneDmg += dmg; zoneSpend(dmg);
       return { kind: 'stock', dmg, zone, d: grid.d, stock: S.stock, zoneK };
     }
+    if (offKeepOn()) return offKeepAttack(t, grid.d, sec, 'player'); // N-33・N-34(0.0.8):表示の倍率をかけない
     S.stock--; S.stats.stock.spent++;
     const dmg = dealDamage(CONFIG.baseDamage * CONFIG.stockOffCoef * mult() * sec, C.gold); // 区域の外は × 0.3(D213)
     S.stats.stock.stockDmg += dmg;
     return { kind: 'stock', dmg, zone, d: grid.d, stock: S.stock };
   }
+  { const k = offKeepAttack(t, grid.d, sec, 'player'); if (k) return k; } // N-33・N-34(0.0.8):ストック 0 で MP があれば MP で。ボス HP 0 の後は切らない
   S.prevAttackWasOff = true;
   // 連打のノーツ外か:一番近いノーツ(アクセント位置か刻みノート)がもう取ってあった(窓の中で使用済みに当たった場合も含む)
   const near = acc && Math.abs(acc.d) <= Math.abs(grid.d) + EPS ? acc.note : grid.note;
@@ -1752,7 +1772,8 @@ function showAttack(r, t) {
   { const d = Number.isFinite(r.d) ? r.d : nearestTap(t)?.d; if (Number.isFinite(d) && Math.abs(d) < 0.3) (S.ticks ??= []).push({ at: S.t, d, side: sideNear(t - d) }); }
   if (r.kind === 'accent') { setJudge(`ACCENT ${r.grade}`, C.gold, 17, 1, fastSlow(r.grade, r.d)); S.foot = null; S.accentFlashAt = S.t; audio?.sfx('bonus'); fxHit('bonus', r.grade); if (!r.zoneK) bossSquash(0.05, 3, 2); if (r.mpUp) suckToMp(); } // 吸い込みは MP が増えた時だけ(3.3。レビュー 8)
   else if (r.kind === 'beat') { setFoot(r.grade, GRADE_COL[r.grade], r.d); audio?.sfx('hit'); fxHit(r.quarter ? 'quarter' : 'eighth', r.grade); if (!r.zoneK && r.grade !== 'GOOD') bossSquash(0.03); if (r.counter && r.counter !== 'pending') showCounter(r.counter); }
-  else if (r.kind === 'stock') { if (!JUDGE_MIN) S.foot = { text: r.zone ? `×${S.stock}` : 'STOCK', color: C.gold, at: S.t, fs: '' }; audio?.sfx('hit'); fxHit('eighth', 'GOOD'); if (!r.zoneK) bossSquash(0.05, 3, 2); }
+  else if (r.kind === 'stock') { if (!JUDGE_MIN) S.foot = { text: r.zone ? `×${S.stock}` : r.mp ? 'MP' : 'STOCK', color: C.gold, at: S.t, fs: '' }; audio?.sfx('hit'); fxHit('eighth', 'GOOD'); if (!r.zoneK) bossSquash(0.05, 3, 2); }
+  else if (r.kind === 'keepMiss') { if (!JUDGE_MIN) S.foot = { text: 'MISS', color: '#9aa0b0', at: S.t, fs: '' }; audio?.sfx('miss'); } // N-34(0.0.8):撃破後・使える物なし。コンボは切らない
   else if (r.kind === 'zoneEmpty' || r.kind === 'zoneTail') { /* 区域の中でストック 0(D208)・区域の名残(D250):何もしない */ }
   else if (r.kind === 'green') { setFoot(r.grade, GRADE_COL[r.grade], r.d); audio?.sfx('hit'); fxHit('quarter', r.grade); if (r.counter && r.counter !== 'pending') showCounter(r.counter); }
   else { S.foot = { text: r.fumble ? 'FUMBLE' : `OFF ${OFF_REASON[r.reason] || ''}`.trim(), color: r.fumble ? '#ff8aa0' : '#9aa0b0', at: S.t, fs: '' }; audio?.sfx('miss'); fxHit('miss'); if (CONFIG.offBeatMode === 'notes') S.comboBreakAt = S.t; }
@@ -2010,7 +2031,7 @@ function hurtCore(dmg, t, small = false) {
   dmg = small ? Math.ceil(dmg * (CONFIG.hurtScale ?? 1) * CONFIG.smallAttackScale) : Math.round(dmg * (CONFIG.hurtScale ?? 1));
   if (S.broken) { // 撃破後:自分の HP は減らない。コンボと n は 0、無敵・MP の回復が止まるのは同じ(D174)
     S.lastHurt = t;
-    if (!small && !CONFIG.hurtKeepsCombo) { S.combo = 0; S.n = 0; S.groove = 0; }
+    if (!small && !CONFIG.hurtKeepsCombo && !offKeepOn()) { S.combo = 0; S.n = 0; S.groove = 0; } // N-34(0.0.8):撃破後は被弾でも切らない(?offkeep=off で前のとおり)
     S.stats.hurt++; S.stats.hurtAfterBreak++;
     return dmg;
   }
@@ -3303,6 +3324,35 @@ function mixColor(a, b, k) {
 // 倒した後の姿(attacks.json の boss.breakLook、D175)。表に無い値は broken
 const BREAK_LOOKS = ['broken', 'rage', 'shadow'];
 function breakLook() { const v = BREAK_Q || bossDef?.breakLook || 'broken'; return BREAK_LOOKS.includes(v) ? v : 'broken'; }
+// N-35(0.0.8):やられの段。0 = 1/2 より上、1 = 1/2 以下、2 = 1/4 以下、3 = 倒れた後
+function wreckStage() { if (!WRECK || !S) return 0; if (S.broken) return 3; const f = S.boss.maxHp > 0 ? S.boss.hp / S.boss.maxHp : 1; return f <= 0.25 + EPS ? 2 : f <= 0.5 + EPS ? 1 : 0; }
+function wreckArt() {
+  const st = wreckStage();
+  if (WRECK === 'a') return { wreck: Math.min(2, st), rust: [0, 0.35, 0.6, 0.55][st], drip: [0, 1.1, 0.5, 0.5][st], glowK: [1, 0.75, 0.5, 1][st] };
+  if (WRECK === 'b' && st === 3) return { wreck: 0, rust: 0.45, drip: 0.5 };
+  return { wreck: 0, rust: 0, drip: 0, glowK: 1 };
+}
+// オイルのしずく(ボスの絵の座標。z = 高さ)と床のしみ。粒は下へ落ちるだけで光らない。揺れを減らす設定では間を倍に・落ちる速さを半分に
+function oilTick(t, drip) {
+  const O = (S.oil ??= { drops: [], stains: [], next: t, last: t });
+  const dt = Math.max(0, Math.min(0.1, t - O.last)); O.last = t;
+  const calm = calmFx(), gv = (calm ? 0.5 : 1) * 3.2 * BOSS_R;
+  if (drip > 0 && t >= O.next) {
+    const az = 0.7 + Math.random() * 1.8, rho = 0.25 + Math.random() * 0.15;
+    O.drops.push({ dx: Math.cos(az) * rho * BOSS_R, dy: Math.sin(az) * rho * BOSS_R * 0.9, z: (0.3 + Math.random() * 0.2) * BOSS_R, v: 0 });
+    O.next = t + drip * (calm ? 2 : 1) * (0.8 + Math.random() * 0.4);
+  }
+  for (const d of O.drops) { d.v += gv * dt; d.z -= d.v * dt; if (d.z <= 0) { d.done = true; O.stains.push({ dx: d.dx, dy: d.dy, r: 2.2 + Math.random() * 2 }); } }
+  O.drops = O.drops.filter((d) => !d.done); if (O.stains.length > 16) O.stains.splice(0, O.stains.length - 16);
+}
+function drawOil(layer) {
+  const O = S.oil; if (!O) return;
+  const b = BOSS_POS, hk = charHK();
+  g.save(); scaleAt(b.x, b.y, bossK());
+  if (layer === 'floor') { g.fillStyle = 'rgba(28,14,8,0.6)'; for (const s of O.stains) { g.beginPath(); g.ellipse(b.x + s.dx, b.y + s.dy, s.r * 1.6, s.r * 0.7, 0, 0, Math.PI * 2); g.fill(); } }
+  else { for (const d of O.drops) { const x = b.x + d.dx, y = b.y + d.dy - d.z * hk; g.fillStyle = 'rgb(40,20,10)'; g.beginPath(); g.ellipse(x, y, 1.6, 2.4, 0, 0, Math.PI * 2); g.fill(); g.fillStyle = 'rgba(120,70,40,0.7)'; g.beginPath(); g.arc(x - 0.5, y - 0.8, 0.6, 0, Math.PI * 2); g.fill(); } }
+  g.restore();
+}
 // ボスの部品へ渡す値(設計書 2.2 の表)
 function bossArtState(look, t, beat, pulse) {
   const b = BOSS_POS, p = S.player;
@@ -3316,7 +3366,7 @@ function bossArtState(look, t, beat, pulse) {
     if (a.def.shape === 'tankshadow') big = Math.max(big, Math.min(1, Math.max(0, 1 - d / a.def.telegraph)));
   }
   return { x: b.x, y: b.y, r: BOSS_R, t, beat, pulse, face: Math.atan2(p.y - b.y, p.x - b.x), look, windup, big, fire: Math.min(1, fire),
-    hit: Math.min(1, Math.max(0, S.boss.shake / 0.15)), enemyTurn: enemyTurnAt(t), calm: calmFx(), heightK: charHK(), pxScale: artPx() };
+    hit: Math.min(1, Math.max(0, S.boss.shake / 0.15)), enemyTurn: enemyTurnAt(t), calm: calmFx(), heightK: charHK(), pxScale: artPx(), ...wreckArt() };
 }
 // 光(glow)の半径は絵ほど大きくしない(周りの予兆を隠さない、1.1)
 const bossGlowK = () => 1 + (bossK() - 1) * 0.5;
@@ -3340,12 +3390,14 @@ function drawBossBroken(look, t, beat, pulse) {
 }
 function drawBoss(t, beat, pulse) {
   g.save(); if (bossUnderTele(t)) g.globalAlpha *= 0.7;
+  if (WRECK) { oilTick(t, wreckArt().drip); drawOil('floor'); } // N-35(0.0.8)
   if (S.broken) { if (!drawBossBreaking(t, beat, pulse)) drawBossBroken(breakLook(), t, beat, pulse); }
   else {
     const b = BOSS_POS;
-    glow(g, b.x, b.y, BOSS_R * 3.2 * bossGlowK(), 'rgba(255,61,242,0.7)', 0.35 + 0.35 * pulse);
+    glow(g, b.x, b.y, BOSS_R * 3.2 * bossGlowK(), 'rgba(255,61,242,0.7)', (0.35 + 0.35 * pulse) * (WRECK ? wreckArt().glowK : 1)); // N-35:やられの段で光を弱める
     drawBossArt('alive', t, beat, pulse);
   }
+  if (WRECK) drawOil('drops');
   g.restore();
 }
 

@@ -12,6 +12,8 @@ const DEG = Math.PI / 180;
 const LOOKS = ['alive', 'broken', 'rage', 'shadow'];
 const LIGHT = (() => { const v = [-0.4, -0.5, 0.75], m = Math.hypot(v[0], v[1], v[2]); return [v[0] / m, v[1] / m, v[2] / m]; })();
 const WHITE = [255, 255, 255];
+// N-35(版 0.0.8):やられの赤み。被弾の赤・予兆のオレンジより暗く、茶に寄せる
+const RUST = [92, 34, 22], CRACK_DARK = [16, 6, 8];
 
 const num = (v, d) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
 const clamp01 = (v) => (v > 0 ? (v < 1 ? v : 1) : 0);
@@ -119,6 +121,7 @@ export function createBoss(opts) {
     const x0 = num(s.x, 600), y0 = num(s.y, 160), hk = num(s.heightK, 1), px = num(s.pxScale, 1) > 0 ? num(s.pxScale, 1) : 1;
     const t = num(s.t, 0), beat = num(s.beat, 0), face = num(s.face, Math.PI / 2);
     const calm = !!s.calm, eTurn = !!s.enemyTurn;
+    const wreck = Math.max(0, Math.min(2, Math.floor(num(s.wreck, 0)))), rust = clamp01(num(s.rust, 0)); // N-35(0.0.8):やられの段(0〜2)と赤み
     const live = look === 'alive' || look === 'rage';
     // 倒れた形では構え・大技・撃つを使わない(倒れた後は攻撃が来ない)
     const wind = live ? clamp01(num(s.windup, 0)) : 0, big = live ? clamp01(num(s.big, 0)) : 0, fire = live ? clamp01(num(s.fire, 0)) : 0;
@@ -200,6 +203,7 @@ export function createBoss(opts) {
       const f = faces[fi];
       if (f.grp === G_SPIKE && spikeLen <= 0) continue;
       if (f.grp === G_RING && look === 'broken' && (fi % 3 === 2)) continue; // 割れた輪
+      if (wreck >= 1 && ((f.grp === G_BLADE && f.part === 3 && (wreck >= 2 || fi % 2 === 0)) || (wreck >= 2 && ((f.grp === G_BLADE && f.part === 5 && fi % 2 === 0) || (f.grp === G_RING && fi % 4 === 1))))) continue; // N-35:欠け(段 1 は羽根 1 枚の半分、段 2 はその羽根全部ともう 1 枚の半分と輪の一部)
       const id = f.idx, a = id[0], b = id[1], c = id[2];
       const ux = X[b] - X[a], uy = Y[b] - Y[a], uz = Z[b] - Z[a], vx = X[c] - X[a], vy = Y[c] - Y[a], vz = Z[c] - Z[a];
       let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
@@ -235,6 +239,7 @@ export function createBoss(opts) {
       const lam = Math.max(0, e.n[0] * LIGHT[0] + e.n[1] * LIGHT[1] + e.n[2] * LIGHT[2]);
       let col = mix(dark, lit, 0.22 + 0.78 * lam);
       if (look !== 'shadow' && f.grp !== G_BASE) col = mix(col, pal.edge, emis);
+      if (rust > 0 && look !== 'shadow') col = mix(col, RUST, rust * (f.grp === G_RING ? 0.5 : 1)); // N-35:赤み
       if (hit > 0) col = mix(col, WHITE, (look === 'shadow' ? 0.45 : 0.72) * hit);
       const ek = Math.min(1, pal.edgeK[f.grp] * (1 + glowK * 1.5));
       const id = f.idx;
@@ -245,6 +250,16 @@ export function createBoss(opts) {
       g.strokeStyle = css(mix(col, pal.edge, ek)); g.lineWidth = look === 'shadow' ? Math.max(lw, 1 / px * 1.2) : lw; g.stroke();
     }
 
+    // N-35:やられのひび(暗い線。明滅しない)。段 1 は 2 本、段 2 は全部
+    if (wreck > 0 && look !== 'shadow') {
+      g.strokeStyle = cssa(CRACK_DARK, 0.95); g.lineWidth = Math.max(lw, wreck >= 2 ? 2.2 : 1.8);
+      const n = wreck >= 2 ? WRECK_CRACKS.length : 2;
+      for (let i = 0; i < n; i++) {
+        g.beginPath();
+        WRECK_CRACKS[i].forEach(([rho, az, z], k) => { const [qx, qy, qz] = tf(Mb, cyl(rho, az, z), zc); const sx = x0 + qx, sy = y0 + qy - qz * hk; if (k) g.lineTo(sx, sy); else g.moveTo(sx, sy); });
+        g.stroke();
+      }
+    }
     // ひび(broken。拍で明滅)
     if (look === 'broken') {
       const a = 0.3 + 0.6 * clamp01(num(s.pulse, 0));
@@ -301,4 +316,13 @@ const CRACKS = [
   [[0.42, 1.2, 0.0], [0.37, 1.45, -0.06], [0.33, 1.32, -0.12], [0.27, 1.6, -0.19]],
   [[0.4, 1.75, 0.05], [0.34, 1.98, 0.11], [0.28, 1.86, 0.17], [0.15, 2.1, 0.27]],
   [[0.42, 1.2, 0.0], [0.4, 0.95, 0.07], [0.31, 1.05, 0.14]],
+];
+
+// N-35(版 0.0.8)やられのひび(形は CRACKS と同じ。正面の側に、上から下へ)
+const WRECK_CRACKS = [
+  [[0.41, 1.5, 0.02], [0.36, 1.68, -0.05], [0.33, 1.55, -0.11], [0.27, 1.75, -0.18]],
+  [[0.36, 2.2, 0.1], [0.3, 2.05, 0.16], [0.24, 2.25, 0.22]],
+  [[0.4, 0.95, 0.04], [0.36, 0.78, 0.1], [0.3, 0.9, 0.15], [0.22, 0.7, 0.24]],
+  [[0.41, 1.9, -0.02], [0.37, 2.15, -0.08], [0.31, 2.3, -0.13]],
+  [[0.39, 1.25, 0.08], [0.33, 1.1, 0.14], [0.26, 1.3, 0.2], [0.16, 1.15, 0.27]],
 ];

@@ -5,6 +5,8 @@
 //   - 読み込みの時には何も描かない・DOM に触らない。例外は外へ投げない(info.lastError に残す)
 //   - 面 125・点 122(上限 200・160)。足元から 1.4r の円の中、足元の輪郭は 1.0r の円の中(0.9r)
 
+import { wreckShape } from './wreck.js'; // N-35(版 0.0.8):割れた形
+
 export const CONTRACT = 1;
 
 const TAU = Math.PI * 2;
@@ -14,6 +16,8 @@ const LIGHT = (() => { const v = [-0.4, -0.5, 0.75], m = Math.hypot(v[0], v[1], 
 const WHITE = [255, 255, 255];
 // N-35(版 0.0.8):やられの赤み。被弾の赤・予兆のオレンジより暗く、茶に寄せる
 const RUST = [92, 34, 22], CRACK_DARK = [16, 6, 8];
+// 切り口(中の面)[暗い色, 光の当たった色]:外の面より明るくして、割れ目が見えるように
+const INNER = { alive: [[128, 44, 138], [255, 204, 250]], broken: [[98, 76, 108], [226, 196, 226]] };
 
 const num = (v, d) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
 const clamp01 = (v) => (v > 0 ? (v < 1 ? v : 1) : 0);
@@ -122,6 +126,7 @@ export function createBoss(opts) {
     const t = num(s.t, 0), beat = num(s.beat, 0), face = num(s.face, Math.PI / 2);
     const calm = !!s.calm, eTurn = !!s.enemyTurn;
     const wreck = Math.max(0, Math.min(2, Math.floor(num(s.wreck, 0)))), rust = clamp01(num(s.rust, 0)); // N-35(0.0.8):やられの段(0〜2)と赤み
+    const shape = look === 'alive' || look === 'broken' ? wreckShape(s.wreckKind, look === 'broken' ? 3 : wreck) : null; // 割れた形(?wreck=m・l。無ければ今までの形)
     const live = look === 'alive' || look === 'rage';
     // 倒れた形では構え・大技・撃つを使わない(倒れた後は攻撃が来ない)
     const wind = live ? clamp01(num(s.windup, 0)) : 0, big = live ? clamp01(num(s.big, 0)) : 0, fire = live ? clamp01(num(s.fire, 0)) : 0;
@@ -135,7 +140,7 @@ export function createBoss(opts) {
     if (lastBeat === null || beat < lastBeat || beat - lastBeat > 8) lastBeat = beat;
     const dB = beat - lastBeat; lastBeat = beat;
     yawAcc = (yawAcc + spd * dB) % TAU; ringAcc = (ringAcc - (look === 'rage' ? 30 : 16 + 20 * big) * DEG * dB) % TAU;
-    const yaw = look === 'broken' ? 0.3 : yawAcc + spd * 0.6 * (snap - fb);
+    const yaw = look === 'broken' ? 0.3 : shape ? 0.22 * Math.sin(beat * Math.PI / 8) * (calm ? 0.5 : 1) : yawAcc + spd * 0.6 * (snap - fb);
 
     // ---- 大きさ・高さ・傾き ----
     let sc = look === 'rage' ? 1 + 0.08 * P : look === 'shadow' ? 1 + 0.03 * P : look === 'broken' ? 1 : 1 + 0.06 * P;
@@ -201,9 +206,14 @@ export function createBoss(opts) {
     let n = 0;
     for (let fi = 0; fi < faces.length; fi++) {
       const f = faces[fi];
+      if (shape) { // 結晶と台座は割れた形の方で描く。羽根と輪は残る分だけ
+        if (f.grp === G_BASE || f.grp === G_BODY) continue;
+        if (f.grp === G_BLADE) { const k = f.part - 2; if (shape.half.includes(k) ? f.idx.includes(V_BLADE + k * 6 + 1) : !shape.blades.includes(k)) continue; }
+        if (f.grp === G_RING && !shape.ring(f.idx[0] - V_RING)) continue;
+      }
       if (f.grp === G_SPIKE && spikeLen <= 0) continue;
-      if (f.grp === G_RING && look === 'broken' && (fi % 3 === 2)) continue; // 割れた輪
-      if (wreck >= 1 && ((f.grp === G_BLADE && f.part === 3 && (wreck >= 2 || fi % 2 === 0)) || (wreck >= 2 && ((f.grp === G_BLADE && f.part === 5 && fi % 2 === 0) || (f.grp === G_RING && fi % 4 === 1))))) continue; // N-35:欠け(段 1 は羽根 1 枚の半分、段 2 はその羽根全部ともう 1 枚の半分と輪の一部)
+      if (!shape && f.grp === G_RING && look === 'broken' && (fi % 3 === 2)) continue; // 割れた輪
+      if (!shape && wreck >= 1 && ((f.grp === G_BLADE && f.part === 3 && (wreck >= 2 || fi % 2 === 0)) || (wreck >= 2 && ((f.grp === G_BLADE && f.part === 5 && fi % 2 === 0) || (f.grp === G_RING && fi % 4 === 1))))) continue; // N-35:欠け(段 1 は羽根 1 枚の半分、段 2 はその羽根全部ともう 1 枚の半分と輪の一部)
       const id = f.idx, a = id[0], b = id[1], c = id[2];
       const ux = X[b] - X[a], uy = Y[b] - Y[a], uz = Z[b] - Z[a], vx = X[c] - X[a], vy = Y[c] - Y[a], vz = Z[c] - Z[a];
       let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
@@ -217,10 +227,27 @@ export function createBoss(opts) {
       const e = list[n++]; e.f = f; e.depth = cy + cz; e.n[0] = nx; e.n[1] = ny; e.n[2] = nz;
     }
     const order = list.slice(0, n);
+    let tip = null; // 芯の光の場所(上の先)
+    if (shape) {
+      const add = (chunks, M, tz, grp, back) => {
+        for (const c of chunks) {
+          const pts = c.v.map((v) => { const q = M ? tf(M, [v[0] * R, v[1] * R, v[2] * R], tz) : [v[0] * R, v[1] * R, v[2] * R]; return [x0 + q[0], y0 + q[1] - q[2] * hk]; });
+          if (M) for (const q of pts) if (!tip || q[1] < tip[1]) tip = q;
+          const o = M ? tf(M, [c.c[0] * R, c.c[1] * R, c.c[2] * R], tz) : [c.c[0] * R, c.c[1] * R, c.c[2] * R];
+          for (const f of c.f) {
+            let nn = f.n; if (M) { nn = tf(M, f.n, 0); const m = Math.hypot(nn[0], nn[1], nn[2]) || 1; nn = [nn[0] / m, nn[1] / m, nn[2] / m]; }
+            if (nn[1] * hk + nn[2] <= 1e-6) continue; // 凸の塊なので、裏を捨てれば塊の中の順はいらない
+            order.push({ f: { grp, cut: f.cut }, poly: f.i.map((i) => pts[i]), n: nn, depth: o[1] + o[2] - back }); // 台座は何よりも先に描く
+          }
+        }
+      };
+      add(shape.base, null, 0, G_BASE, 100 * R); add(shape.floor, null, 0, G_BODY, 0); add(shape.body, Mb, zc, G_BODY, 0);
+      if (shape.light) order.push({ light: true, depth: -R });
+    }
     // 目(プレイヤーの向き。奥にある時は結晶に隠れる)
     const [ex, ey, ez] = tf(Mb, cyl(0.4, face - yaw, 0.03), zc);
     const eye = { eye: true, depth: ey + ez + 0.04 * R };
-    order.push(eye);
+    if (!(shape && look === 'broken')) order.push(eye);
     order.sort((p, q) => p.depth - q.depth);
 
     const lw = Math.max(0.5, Math.min(1, 1 / px));
@@ -235,23 +262,28 @@ export function createBoss(opts) {
     for (let i = 0; i < order.length; i++) {
       const e = order[i];
       if (e.eye) { drawEye(g, look, pal, x0 + ex, y0 + ey - ez * hk, wind, fire, hit); continue; }
-      const f = e.f, [dark, lit] = pal.g[f.grp];
+      if (e.light) { // 割れた隙間の奥の光(明滅しない)
+        const lx = x0, ly = y0 - zc * hk, rad = shape.light * R, gr = g.createRadialGradient(lx, ly, 0, lx, ly, rad);
+        gr.addColorStop(0, 'rgba(255,240,255,0.95)'); gr.addColorStop(0.4, 'rgba(255,150,245,0.65)'); gr.addColorStop(1, 'rgba(255,61,242,0)');
+        g.fillStyle = gr; g.beginPath(); g.arc(lx, ly, rad, 0, TAU); g.fill(); continue;
+      }
+      const f = e.f, [dark, lit] = f.cut ? INNER[look] : pal.g[f.grp];
       const lam = Math.max(0, e.n[0] * LIGHT[0] + e.n[1] * LIGHT[1] + e.n[2] * LIGHT[2]);
       let col = mix(dark, lit, 0.22 + 0.78 * lam);
       if (look !== 'shadow' && f.grp !== G_BASE) col = mix(col, pal.edge, emis);
-      if (rust > 0 && look !== 'shadow') col = mix(col, RUST, rust * (f.grp === G_RING ? 0.5 : 1)); // N-35:赤み
+      if (rust > 0 && look !== 'shadow') col = mix(col, RUST, rust * (f.cut ? 0.25 : f.grp === G_RING ? 0.5 : 1)); // N-35:赤み
       if (hit > 0) col = mix(col, WHITE, (look === 'shadow' ? 0.45 : 0.72) * hit);
       const ek = Math.min(1, pal.edgeK[f.grp] * (1 + glowK * 1.5));
-      const id = f.idx;
-      g.beginPath(); g.moveTo(SX[id[0]], SY[id[0]]);
-      for (let k = 1; k < id.length; k++) g.lineTo(SX[id[k]], SY[id[k]]);
+      g.beginPath();
+      if (e.poly) e.poly.forEach((q, k) => (k ? g.lineTo(q[0], q[1]) : g.moveTo(q[0], q[1])));
+      else { const id = f.idx; g.moveTo(SX[id[0]], SY[id[0]]); for (let k = 1; k < id.length; k++) g.lineTo(SX[id[k]], SY[id[k]]); }
       g.closePath();
       g.fillStyle = css(col); g.fill();
       g.strokeStyle = css(mix(col, pal.edge, ek)); g.lineWidth = look === 'shadow' ? Math.max(lw, 1 / px * 1.2) : lw; g.stroke();
     }
 
     // N-35:やられのひび(暗い線。明滅しない)。段 1 は 2 本、段 2 は全部
-    if (wreck > 0 && look !== 'shadow') {
+    if (!shape && wreck > 0 && look !== 'shadow') {
       g.strokeStyle = cssa(CRACK_DARK, 0.95); g.lineWidth = Math.max(lw, wreck >= 2 ? 2.2 : 1.8);
       const n = wreck >= 2 ? WRECK_CRACKS.length : 2;
       for (let i = 0; i < n; i++) {
@@ -261,7 +293,7 @@ export function createBoss(opts) {
       }
     }
     // ひび(broken。拍で明滅)
-    if (look === 'broken') {
+    if (look === 'broken' && !shape) {
       const a = 0.3 + 0.6 * clamp01(num(s.pulse, 0));
       g.globalCompositeOperation = 'lighter';
       g.strokeStyle = cssa(pal.crack, a); g.lineWidth = Math.max(lw, 1.3);
@@ -275,7 +307,7 @@ export function createBoss(opts) {
 
     // 芯の光(上の先。溜め・撃った時に大きく)
     if (live) {
-      const tx = SX[V_BODY + 25], ty = SY[V_BODY + 25];
+      const tx = tip ? tip[0] : SX[V_BODY + 25], ty = tip ? tip[1] : SY[V_BODY + 25];
       const rad = (0.08 + 0.04 * P + 0.14 * big + 0.1 * fire + (look === 'rage' ? 0.04 : 0)) * R;
       const al = 0.35 + 0.25 * P + 0.4 * Math.max(big, fire);
       const gr = g.createRadialGradient(tx, ty, 0, tx, ty, rad);

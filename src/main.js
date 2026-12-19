@@ -66,8 +66,8 @@ const ANCHOR_Q = (() => { // ?anchor=0.5〜0.95:プレイヤーを映す高さ(�
   const x = Number(v); if (Number.isFinite(x) && x >= 0.5 && x <= 0.95) return x;
   console.warn(`?anchor=${v} は 0.5〜0.95 の外なので標準(縦 0.86・横 0.70)を使う`); return null;
 })();
-// N-35(版 0.0.8 設計書 3.2):やられの見本。?wreck=a(HP 1/2・1/4 の段で傷・赤み・オイル)/ b(倒れた後だけ赤み・オイル)。ほかは今の見た目
-const WRECK = ((q) => (q === 'a' || q === 'b' ? q : ''))((params.get('wreck') || '').trim().toLowerCase());
+// N-35(版 0.0.8 設計書 3.2):やられの見本。?wreck=m(中)/ l(大)= HP 1/2・1/4・倒れた後の段で結晶が割れる(形は chars/enemy/wreck.js)/ a = 前の見本(線の傷。比べる用)。ほかは今の見た目
+const WRECK = ((q) => (q === 'a' || q === 'm' || q === 'l' ? q : ''))((params.get('wreck') || '').trim().toLowerCase());
 const BREAK_Q = (params.get('breaklook') || '').toLowerCase(); // ?breaklook=broken / rage / shadow で倒した後の姿を上書き(確かめ用、D175)
 const ORIENT_Q = (params.get('orient') || '').toLowerCase(); // ?orient=portrait / landscape で向きを決め打ち(portrait 1 章)。portrait は PC でもスマホの縦の配置にする
 const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
@@ -3328,8 +3328,7 @@ function breakLook() { const v = BREAK_Q || bossDef?.breakLook || 'broken'; retu
 function wreckStage() { if (!WRECK || !S) return 0; if (S.broken) return 3; const f = S.boss.maxHp > 0 ? S.boss.hp / S.boss.maxHp : 1; return f <= 0.25 + EPS ? 2 : f <= 0.5 + EPS ? 1 : 0; }
 function wreckArt() {
   const st = wreckStage();
-  if (WRECK === 'a') return { wreck: Math.min(2, st), rust: [0, 0.35, 0.6, 0.55][st], drip: [0, 1.1, 0.5, 0.5][st], glowK: [1, 0.75, 0.5, 1][st] };
-  if (WRECK === 'b' && st === 3) return { wreck: 0, rust: 0.45, drip: 0.5 };
+  if (WRECK) return { wreckKind: WRECK, wreck: Math.min(2, st), rust: [0, 0.35, 0.6, 0.55][st], drip: [0, 1.1, 0.5, 0.5][st], glowK: [1, 0.75, 0.5, 1][st] };
   return { wreck: 0, rust: 0, drip: 0, glowK: 1 };
 }
 // オイルのしずく(ボスの絵の座標。z = 高さ)と床のしみ。粒は下へ落ちるだけで光らない。揺れを減らす設定では間を倍に・落ちる速さを半分に

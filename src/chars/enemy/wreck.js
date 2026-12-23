@@ -1,4 +1,4 @@
-// N-35(版 0.0.8、設計書 3.3):割れた敵の形。?wreck=m(中)・l(大)。段 1 = HP 1/2、2 = HP 1/4、3 = 倒れた後
+// N-35(版 0.0.8、設計書 3.3):割れた敵の形。段 1 = HP 1/2、2 = HP 1/4、3 = 倒れた後
 // 結晶と台座(どちらも凸の立体)を平面で切って塊に分け、塊ごとに動かす。切り口(中の面)も本物の面なので、輪郭ごと割れる。
 //  - 座標は半径 1 の形(x = 画面の右、y = 手前、z = 上)。結晶は中心から、台座と倒れた後の塊は床から
 //  - 形は段ごとに 1 回だけ作って使い回す(時刻で変わらない)。点・面の上限(160・200)は enemy/index.js の頭の決まり
@@ -68,34 +68,20 @@ const shard = (l) => { const v = [[0, 0, l], [l * 0.45, 0, -l * 0.4], [-l * 0.25
 
 // body:結晶の座標(回る・浮く)/ floor:床の座標(動かない)/ base:台座。blades = 残る羽根(half = 先が折れた羽根)、ring = 残る輪の面
 const MAKE = {
-  m1() {
-    const [R, L] = split(crystal(), [1, 0.1, 0.22], 0.03);
-    return { body: [move(chip(R, [0.75, 0.6, 0.45], 0.27), [0.03, 0, 0], [0, 0.09, 0]), move(L, [-0.03, 0, 0], [0, -0.09, 0])], base: [plinth()], blades: [1, 2, 3], half: [0], ring: (i) => true };
-  },
-  m2() {
-    const [R, L] = split(crystal(), [1, 0.1, 0.3], 0.02);
-    return { body: [move(chip(R, [0.7, 0.6, 0.5], 0.24), [0.18, 0, 0], [0, 0.32, 0]), move(chip(L, [-0.6, 0.7, 0.2], 0.31), [-0.18, 0, 0.02], [0, -0.28, 0])], base: [plinth()], blades: [2, 3], half: [3], ring: (i) => i < 1 || i > 4 };
-  },
-  m3() {
-    const [R, L] = split(crystal(), [1, 0.1, 0.3], 0.02), [RU, RL] = split(R, [-0.35, 0.1, 1], 0.0);
-    const [A, B] = split(plinth(), [1, -0.45, 0], 0.1);
-    return { floor: [rest(L, -0.3, -0.12, 0.12, [0.1, -0.5, 0.1]), rest(RL, 0.3, -0.1, 0.12, [0.1, 0.45, 0]), rest(RU, 0.2, 0.42, 0.12, [0.5, 1.2, 0.5]), rest(shard(0.17), -0.42, 0.42, 0.12, [1.4, 0.3, 0.6])],
-      base: [move(A, [0.03, -0.01, 0]), move(B, [-0.03, 0.01, 0])], blades: [], half: [], ring: (i) => i % 3 === 0 };
-  },
-  l1() {
+  1() {
     const [R, L] = split(crystal(), [1, 0.1, 0.35], 0.02);
     return { body: [move(chip(R, [0.7, 0.6, 0.5], 0.25), [0.17, 0, 0], [0, 0.3, 0]), move(chip(L, [-0.6, 0.6, -0.3], 0.3), [-0.17, 0, 0.03], [0, -0.26, 0]),
       move(shard(0.12), [0.02, 0.1, 0.36], [0.4, 0.5, 0], [0, 0, 0]), move(shard(0.11), [0.56, 0.2, 0.14], [1.2, 0.2, 0], [0, 0, 0]), move(shard(0.1), [-0.58, 0.16, 0.2], [0.3, -0.9, 0], [0, 0, 0]), move(shard(0.08), [0.04, 0.3, -0.12], [0.9, 0, 0.7], [0, 0, 0])],
       floor: [rest(shard(0.2), 0.5, 0.36, 0.12, [1.5, 0.2, -0.7])], base: [plinth()], blades: [1, 2, 3], half: [], ring: (i) => i !== 2 };
   },
-  l2() {
+  2() {
     const [R, L] = split(crystal(), [1, 0.1, 0.25], 0.01), [RU, RL] = split(R, [-0.4, 0.1, 1], 0.0), [LU, LL] = split(L, [0.5, 0, 1], 0.05);
     return { body: [move(RU, [0.26, 0, 0.13], [0, 0.4, 0], [0.15, 0, 0.1]), move(RL, [0.2, 0.05, -0.02], [0, 0.2, 0], [0.15, 0, -0.1]), move(LU, [-0.18, 0, 0.2], [0, -0.3, 0], [-0.1, 0, 0.15]), move(LL, [-0.24, 0.05, -0.02], [0, -0.25, 0], [-0.15, 0, -0.1]),
       move(shard(0.12), [0.62, 0.1, -0.02], [1.2, 0.2, 0], [0, 0, 0]), move(shard(0.1), [-0.64, 0.1, 0.12], [0.3, -0.9, 0], [0, 0, 0])],
       floor: [rest(shard(0.2), 0.48, 0.38, 0.12, [1.5, 0.2, -0.7]), rest(shard(0.18), -0.46, 0.42, 0.12, [1.4, 0.2, 0.9])],
       base: [chip(chip(plinth(), [0.8, 0.6, 0.25], 0.76), [-0.9, 0.25, 0.3], 0.8)], blades: [2], half: [2], ring: (i) => i > 5, light: 0.34 };
   },
-  l3() {
+  3() {
     const [R, L] = split(crystal(), [1, 0.1, 0.25], 0.01), [RU, RL] = split(R, [-0.4, 0.1, 1], 0.0), [LU, LL] = split(L, [0.5, 0, 1], 0.05), [LLa, LLb] = split(LL, [0, 1, 0.2], 0.0);
     const [A, B] = split(plinth(), [1, -0.35, 0], 0.08);
     return { floor: [rest(RL, 0.32, -0.2, 0.12, [0.2, 0.9, 0.2]), rest(LU, -0.3, -0.22, 0.12, [0.4, -1.1, 0]), rest(RU, 0.22, 0.4, 0.12, [0.9, 1.3, 0.4]), rest(LLa, -0.36, 0.36, 0.12, [0.7, -0.6, 0.3]), rest(LLb, -1.1, 0.34, 0, [1.3, 0.4, 0.2]),
@@ -117,8 +103,8 @@ function pack(solid) {
   }
   return { v, f, c };
 }
-export function wreckShape(kind, stage) {
-  const id = `${kind}${stage}`; if (!MAKE[id]) return null;
+export function wreckShape(id) { // id = 段(1〜3)。ほかは null
+  if (!MAKE[id]) return null;
   if (!cache.has(id)) {
     const m = MAKE[id](), chunks = (l) => (l || []).map(pack);
     const s = { body: chunks(m.body), floor: chunks(m.floor), base: chunks(m.base), blades: m.blades, half: m.half, ring: m.ring, light: m.light || 0 };

@@ -1,6 +1,6 @@
 // モックの調整値。仕様は docs/spec/combat.md(9 章に一覧)。「仮」の値は触って調整してよい。
 // 画面に出す版の番号(N-20、設計書 2 章)。版を上げる時はこの 1 行だけを替える
-export const GAME_VERSION = '0.0.7';
+export const GAME_VERSION = '0.0.8';
 export const CONFIG = {
   // 判定オフセット(ms)。正の値 = 入力を「遅れて押しがち」とみなして早めに補正する
   // ゲーム中に [ / ] で ±5ms 調整でき、localStorage に保存される
@@ -150,8 +150,10 @@ export const KEYS = {
   offsetDown: ['BracketLeft'],
   offsetUp: ['BracketRight'],
   mute: ['KeyM'], // 音の入 / 切(?mute=1 と同じ)
-  diffPrev: ['ArrowLeft', 'KeyA'], // タイトルで難易度を選ぶ(ほかの画面では何もしない。移動の役とは別に送る)
-  diffNext: ['ArrowRight', 'KeyD'],
+  songPrev: ['ArrowLeft', 'KeyA'], // タイトルで曲を選ぶ(版 0.0.8。ほかの画面では何もしない。移動の役とは別に送る)
+  songNext: ['ArrowRight', 'KeyD'],
+  diffPrev: ['ArrowUp', 'KeyW'], // タイトルで難易度を選ぶ
+  diffNext: ['ArrowDown', 'KeyS'],
 };
 BINDINGS.keyboard = KEYS;
 

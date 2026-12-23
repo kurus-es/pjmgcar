@@ -7,6 +7,7 @@ import { drawSprite, drawFill } from './sprites.js';
 import { checkChart, buildNotes, BONUS_CLEAR_BEFORE } from './chartcheck.js';
 import { createBoss } from './chars/enemy/index.js'; // 版 0.0.2 のボス(ローポリの立体、設計書 2 章)
 import { createAlly } from './chars/ally/index.js'; // 版 0.0.2 の自機・タンク(スプライトスタッキング、設計書 3 章)
+import { SONGS, parseSong, parseBpm, pickBpm } from './songs.js'; // 遊ぶ曲と速さ(版 0.0.8)
 
 // ---------- 画面レイアウト ----------
 const canvas = document.getElementById('game');
@@ -45,8 +46,6 @@ const START_POS = { x: 600, y: 540 };
 const CAMERA_Q = (params => params.get('camera'))(new URLSearchParams(location.search)); // ?camera=off で固定
 
 const params = new URLSearchParams(location.search);
-const songId = params.get('song') || globalThis.MOCK_DEFAULT_SONG || 'test'; // 最初の曲は index.html が決める(設計書 7.2 の 2。確かめ道具は test のまま)
-const songBase = `songs/${songId}/`;
 const DEBUG = params.get('debug') === '1';
 const JUDGE_MIN = params.get('judgetext') === 'min'; // 刻みの段階の文字を出さない(ui 3)
 // キャラクターの周りのタイミング表示(ui 3、D158・D159):e 寄ってくる輪(標準)/ a 回る針/ b 満ちる弧 / c 広がる輪 / d 弾むキャラ / old 前の近づく輪 / off なし
@@ -66,8 +65,6 @@ const ANCHOR_Q = (() => { // ?anchor=0.5〜0.95:プレイヤーを映す高さ(�
   const x = Number(v); if (Number.isFinite(x) && x >= 0.5 && x <= 0.95) return x;
   console.warn(`?anchor=${v} は 0.5〜0.95 の外なので標準(縦 0.86・横 0.70)を使う`); return null;
 })();
-// N-35(版 0.0.8 設計書 3.2):やられの見本。?wreck=m(中)/ l(大)= HP 1/2・1/4・倒れた後の段で結晶が割れる(形は chars/enemy/wreck.js)/ a = 前の見本(線の傷。比べる用)。ほかは今の見た目
-const WRECK = ((q) => (q === 'a' || q === 'm' || q === 'l' ? q : ''))((params.get('wreck') || '').trim().toLowerCase());
 const BREAK_Q = (params.get('breaklook') || '').toLowerCase(); // ?breaklook=broken / rage / shadow で倒した後の姿を上書き(確かめ用、D175)
 const ORIENT_Q = (params.get('orient') || '').toLowerCase(); // ?orient=portrait / landscape で向きを決め打ち(portrait 1 章)。portrait は PC でもスマホの縦の配置にする
 const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
@@ -104,80 +101,137 @@ async function decodeText(buf) {
 }
 // 譜面チェックの結果(chart.md 5 章)。errors があると開始できない
 let check = { errors: [], warnings: [] };
-async function load() {
-  const fail = (msg) => { check.errors.push({ level: 'error', code: 'load', msg }); console.error(msg); };
+// 曲の組(譜面・音・攻撃・ボス・曲の情報)を別の入れ物に読み切ってから、applySet でまとめて差し替える(版 0.0.8 設計書 1.6)
+//  want = 次に遊ぶ組 { song, bpm, id }(song が null = 確かめ用の曲)/ cur = 今入っている組 / job = 読んでいる組(番号つき。新しく読み始めたら古い方は捨てる)
+const SONG_Q = parseSong(params.get('song') || globalThis.MOCK_DEFAULT_SONG || 'test'); // 最初の曲は index.html が決める(設計書 7.2 の 2。確かめ道具は test のまま)
+const BPM_Q = parseBpm(params.get('bpm')); // ?bpm=130|140|150 で速さを決め打ち
+const SONG_FREE = !SONG_Q.id; // 曲を選べる(?song=<組> と確かめ用の曲は決め打ち)
+let want = null, cur = null, job = null, jobNo = 0, lastPlayed = null;
+function wantSong(song) { const bpm = pickBpm(song, lastPlayed, BPM_Q); want = { song, bpm, id: `${song}-${bpm}` }; }
+function ensureAudio() { if (!audio) { audio = new AudioEngine(); setMute(CONFIG.mute); } return audio; } // ?mute=1:音を出さない(音の予定・時刻・判定は普段どおり)
+async function loadSet(id, isSong, signal) {
+  const base = `songs/${id}/`, set = { id, check: { errors: [], warnings: [] }, chart: null, buffers: {}, attacks: null, boss: null, song: {}, gridStep: 0.5 };
+  const fail = (msg) => { if (signal.aborted) return; set.check.errors.push({ level: 'error', code: 'load', msg }); console.error(msg); };
+  const noBonus = params.get('bonus') === 'off'; // ?bonus=off:ボーナスノーツを作らない(比べる用、T28)
   try {
-    let bmsRes = CONFIG.tempo === 'old' ? await fetch(`${songBase}${songId}.tempo-old.bms`).catch(() => null) : null; // ?tempo=old:前の流れの譜面があればそれ(T33)
-    if (!bmsRes || !bmsRes.ok) bmsRes = await fetch(`${songBase}${songId}.bms`);
-    if (!bmsRes.ok) fail(`songs/${songId}/${songId}.bms が読めない(${bmsRes.status})`);
+    let bmsRes = CONFIG.tempo === 'old' ? await fetch(`${base}${id}.tempo-old.bms`, { signal }).catch(() => null) : null; // ?tempo=old:前の流れの譜面があればそれ(T33)
+    if (!bmsRes || !bmsRes.ok) bmsRes = await fetch(`${base}${id}.bms`, { signal });
+    let chart = null, json = null;
+    if (!bmsRes.ok) fail(`songs/${id}/${id}.bms が読めない(${bmsRes.status})`);
     else chart = parseBMS(await decodeText(await bmsRes.arrayBuffer()));
-    let json = null;
-    const atkRes = await fetch(songBase + 'attacks.json');
-    if (!atkRes.ok) fail(`songs/${songId}/attacks.json が読めない(${atkRes.status})`);
+    const atkRes = await fetch(base + 'attacks.json', { signal });
+    if (!atkRes.ok) fail(`songs/${id}/attacks.json が読めない(${atkRes.status})`);
     else {
       const text = await atkRes.text();
-      try { json = JSON.parse(text); } catch (e) { fail(`songs/${songId}/attacks.json の書き方が壊れている(${e.message})`); }
+      try { json = JSON.parse(text); } catch (e) { fail(`songs/${id}/attacks.json の書き方が壊れている(${e.message})`); }
     }
-    if (chart && json) {
-      // 音は先に読んでおく(読めない音を警告に出すため)。AudioContext は開始のクリックで動かす
-      audio = new AudioEngine();
-      setMute(CONFIG.mute); // ?mute=1:音を出さない(音の予定・時刻・判定は普段どおり)
-      const missing = await audio.loadWavs(songBase, chart.wav);
-      const r = checkChart(chart, json, { missingWavs: missing, leadIn: CONFIG.leadIn, endTime: computeSongEnd(), noBonus: params.get('bonus') === 'off', tempoOld: CONFIG.tempo === 'old' }); // ?bonus=off:ボーナスノーツを作らない(比べる用、T28) // ノーツの一覧と N もここで作る
+    if (chart && json && !signal.aborted) {
+      // 音は先に読んでおく(読めない音を警告に出すため)。AudioContext は 1 つを使い回し、開始のクリックで動かす
+      ensureAudio();
+      const { buffers, missing } = await audio.decodeWavs(base, chart.wav, signal);
+      if (signal.aborted) return null;
+      set.buffers = buffers;
+      if (isSong && missing.length) fail(`songs/${id}/ の音が ${missing.length} 個読めない(${missing[0]} ほか)`); // 音の抜けたまま黙って始めない
+      const endOf = () => computeSongEnd(chart, buffers);
+      const r = checkChart(chart, json, { missingWavs: missing, leadIn: CONFIG.leadIn, endTime: endOf(), noBonus, tempoOld: CONFIG.tempo === 'old' }); // ノーツの一覧と N もここで作る
       // やさしいのノーツ(combat 10 章、D146):<曲>.easy.bms があればそのノーツ、無ければふつうの譜面から間引く
       chart.easy = null;
       try {
-        const er = json.song?.easyBms ? await fetch(`${songBase}${songId}.easy.bms`) : null; // attacks.json の song.easyBms が true の曲だけ読む(無い曲で 404 を出さない、N-2)
+        const er = json.song?.easyBms ? await fetch(`${base}${id}.easy.bms`, { signal }) : null; // attacks.json の song.easyBms が true の曲だけ読む(無い曲で 404 を出さない、N-2)
         if (er?.ok) {
           const ec = parseBMS(await decodeText(await er.arrayBuffer()));
-          buildNotes(ec, json, { endTime: computeSongEnd(), noBonus: params.get('bonus') === 'off', reduce: false });
+          buildNotes(ec, json, { endTime: endOf(), noBonus, reduce: false });
           chart.easy = { tapNotes: ec.tapNotes, accents: ec.notes1P.filter((n) => n.ch === CHANNELS.bonusPos), noteCount: ec.noteCount, bonusSlots: ec.bonusSlots, source: 'file' };
         }
       } catch {}
       if (!chart.easy) chart.easy = thinEasy(chart);
-      check.errors.push(...r.errors);
-      check.warnings = r.warnings;
-      attackDefs = r.attacks; bossDef = json.boss; songDef = json.song || {}; gridStep = r.gridStep;
+      set.check.errors.push(...r.errors);
+      set.check.warnings = r.warnings;
+      set.attacks = r.attacks; set.boss = json.boss; set.song = json.song || {}; set.gridStep = r.gridStep;
       // VeryEasy(combat 10 章、D198〜D202):<曲>.veryeasy.bms があればそれ(攻撃もその譜面の 2P 側)、無ければふつうの譜面から間引く
       chart.veryeasy = null;
       try {
-        const vr = json.song?.veryeasyBms ? await fetch(`${songBase}${songId}.veryeasy.bms`) : null; // song.veryeasyBms が true の曲だけ読む(N-2)
+        const vr = json.song?.veryeasyBms ? await fetch(`${base}${id}.veryeasy.bms`, { signal }) : null; // song.veryeasyBms が true の曲だけ読む(N-2)
         if (vr?.ok) {
           const vc = parseBMS(await decodeText(await vr.arrayBuffer()));
-          buildNotes(vc, json, { endTime: computeSongEnd(), noBonus: params.get('bonus') === 'off', reduce: false });
+          buildNotes(vc, json, { endTime: endOf(), noBonus, reduce: false });
           chart.veryeasy = { tapNotes: vc.tapNotes, accents: vc.notes1P.filter((n) => n.ch === CHANNELS.bonusPos), noteCount: vc.noteCount, bonusSlots: vc.bonusSlots, notes2P: vc.notes2P, source: 'file' };
         }
       } catch {}
-      if (!chart.veryeasy) chart.veryeasy = thinVeryEasy(chart);
+      if (!chart.veryeasy) chart.veryeasy = thinVeryEasy(chart, set.attacks);
+      set.chart = chart;
     }
   } catch (e) { fail(String(e)); }
-  phase = 'title';
+  return signal.aborted ? null : set;
 }
-load();
-const canStart = () => !check.errors.length && chart && audio;
+// まとめて差し替える。遊ぶ間・結果の画面の間は呼ばない
+function applySet(set) {
+  cur = set; check = set.check;
+  if (!set.chart) return; // 読めなかった:check.errors で始められない
+  chart = set.chart; attackDefs = set.attacks; bossDef = set.boss; songDef = set.song; gridStep = set.gridStep;
+  audio.buffers = set.buffers;
+}
+// want の組を読む。もう入っている・読んでいる(読み終えた)なら何もしない。読めなかった組は読み直す
+function prepare() {
+  if (cur?.id === want.id && !cur.check.errors.length) { dropJob(); return null; }
+  if (job?.id === want.id && !(job.set && job.set.check.errors.length)) return job;
+  dropJob();
+  const ac = new AbortController(), j = { no: ++jobNo, id: want.id, abort: () => ac.abort(), set: null, promise: null };
+  job = j;
+  j.promise = loadSet(want.id, !!want.song, ac.signal).then((set) => {
+    if (!set || job !== j) return false; // 遅れて届いた古い読み込みは捨てる
+    j.set = set;
+    if (phase === 'title') takeJob(); // 結果の画面の間は持っておくだけ
+    return true;
+  });
+  return j;
+}
+function dropJob() { job?.abort(); job = null; }
+function takeJob() { if (job?.set) { applySet(job.set); job = null; } }
+// 次の組を決めて先に読む(曲を替えた時・結果の画面に入った時)
+function nextSet(song = want.song) { if (!want.song || !SONG_FREE) return; wantSong(song); prepare(); }
+const setLoading = () => !!job && !job.set;
+const setLabel = (w) => (w?.song ? `${w.song}　${w.bpm} BPM` : chart?.header.title || w?.id || '');
+if (SONG_FREE) wantSong(SONG_Q.song); else want = SONG_Q;
+prepare().promise.then(() => { takeJob(); phase = 'title'; });
+const canStart = () => cur?.id === want.id && !check.errors.length && chart && audio;
 const warnCount = () => check.warnings.filter((w) => w.level === 'warn').length;
+// タイトルで曲を替える(保存しない)
+function stepSong(d) { if (SONG_FREE) nextSet(SONGS[(SONGS.indexOf(want.song) + d + SONGS.length) % SONGS.length]); }
 
 let wakeLock = null;
+// START もリトライも同じ道。タップの中で先に音を動かしてから(iOS は利用者の操作の中でしか音が出ない)、読み終わりを待つ
 async function startGame() {
-  if (!canStart()) return;
+  if (phase === 'loading') return;
+  const retry = phase !== 'title';
+  if (!retry && !canStart() && !want.song) return; // 確かめ用の曲が読めない時は始めない(今までどおり)
   // スマホ:全部の画面にし、画面が暗くならないようにする(使えないブラウザでは何もしない。input 2 章)
   if (input.source === 'touch' && !document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
   if (!wakeLock && navigator.wakeLock) navigator.wakeLock.request('screen').then((w) => { wakeLock = w; w.addEventListener?.('release', () => { wakeLock = null; }); }).catch(() => {});
-  await audio.ctx.resume(); // 最初のタップで音を出せるようにする(iOS は利用者の操作の中でしか音が出ない)
+  const resumed = ensureAudio().ctx.resume();
+  if (retry && phase !== 'result') nextSet(); // 途中のやり直しでも速さを決め直す(結果の画面からは、入った時に決めてある)
+  if (retry) audio.stop();
+  phase = 'loading';
+  const j = prepare();
+  if (j) { await j.promise; takeJob(); }
+  await resumed;
+  if (!canStart()) { goTitle(); return; } // 読めなかった:失敗をタイトルに出す(前の組で始めない)
   unlockFx = null; // NEW の印はタイトルを出るまで
+  lastPlayed = want.song ? { song: want.song, bpm: want.bpm } : null;
   S = newState();
   fx = new Fx();
   inputQueue.length = 0;
   laneHintOn = lsGet('mockLaneHintSeen') !== '1';
   audio.start(chart.bgm, CONFIG.leadIn);
   phase = 'playing';
+  if (document.hidden) pauseGame(); // 読み込みを待つ間に隠れた
 }
 
 // 曲の終わり = BGM の音の鳴り終わりの一番遅い時刻と、最後のノートの時刻の遅い方(combat 8)
-function computeSongEnd() {
-  let end = chart.endTime;
-  for (const e of chart.bgm) {
-    const b = audio?.buffers[e.wav];
+function computeSongEnd(c = chart, buffers = audio?.buffers) {
+  let end = c.endTime;
+  for (const e of c.bgm) {
+    const b = buffers?.[e.wav];
     if (b) end = Math.max(end, e.time + b.duration);
   }
   return end;
@@ -885,7 +939,7 @@ function thinEasy(c) {
 //  攻撃:大移動の攻撃(bigMove)は消す。同じ拍の着弾は先の 1 つ。1 小節に着弾 1 つ(こちらの番の中の着弾〈シアンのカウンター〉か大技を先に、無ければ小節の最初)
 //  ノーツ:敵の番は番の最初の小節の頭だけ(長押しは押し始めの 1 つ)。こちらの番(番の無い曲も)は 2 分の拍(1・3 拍目)だけ
 //    シアンのカウンターの拍・ジャストリリースの拍は必ず残す。アクセントは 2 分の拍の上ならそのまま、ほかは一番近い残った 2 分のノーツへ移す(1 小節 1 個・サビ 2 個まで)
-function thinVeryEasy(c) {
+function thinVeryEasy(c, attackDefs) {
   const E = 1e-6, near = (a, b) => Math.abs(a - b) < E, ms = c.measureStart;
   const mOf = (b) => { let m = 0; for (let i = 0; i < ms.length - 1; i++) if (ms[i] <= b + E) m = i; return m; };
   const inBar = (b) => b - ms[mOf(b)], half = (b) => near(inBar(b), 0); // D209:こちらの番は 1 小節に 1 回(小節の頭)。前は 2 分の拍
@@ -1176,6 +1230,7 @@ function onRole(role, down, timeStamp, source, info) {
   if (role === 'tap') { onTap(info); return; }
   if (phase === 'title') {
     if (skipUnlockFx()) return; // 開く演出の間はどのキーでも飛ばすだけ
+    if (role === 'songPrev' || role === 'songNext') { stepSong(role === 'songPrev' ? -1 : 1); return; }
     if (role === 'diffPrev' || role === 'diffNext') { // 開いている難易度の中だけ
       if (singleStart()) return;
       const open = openDiffs(), i = open.indexOf(CONFIG.difficulty);
@@ -1231,9 +1286,14 @@ function diffButtons() {
 // タイトルを押した:演出の間は飛ばすだけ。START・ボタンの外は開始、難易度のボタンは選ぶ
 function titleTap(p) {
   if (skipUnlockFx()) return;
+  const sd = p ? songRowAt(p) : 0;
+  if (sd) { stepSong(sd); return; }
   const b = p && diffButtonAt(p);
   if (b && b.id !== 'start') setDifficulty(b.id); else startGame();
 }
+// タイトルの曲の行(◀ 曲名 ▶)。左半分 = 前の曲、右半分 = 次の曲。指で押せるよう行の全体で受ける
+const SONG_ROW = { y: 244, w: 340, h: 36 };
+const songRowAt = (p) => (SONG_FREE && Math.abs(p.x - W / 2) <= SONG_ROW.w / 2 && Math.abs(p.y - SONG_ROW.y + 4) <= SONG_ROW.h / 2 ? (p.x < W / 2 ? -1 : 1) : 0);
 function skipUnlockFx() {
   if (!unlockFx || unlockFx.done) return false;
   unlockFx.done = true; return true;
@@ -1242,6 +1302,7 @@ function skipUnlockFx() {
 function goTitle() {
   audio?.stop();
   phase = 'title';
+  takeJob(); // 先に読んだ次の組へ差し替える(まだなら読み終わった時)
   if (pendingUnlock) { applyDifficulty(pendingUnlock, true); unlockFx = { id: pendingUnlock, at: performance.now() / 1000, done: false }; pendingUnlock = null; lsSet('mockUnlockNew', ''); }
 }
 // ボスを倒した = クリア(D174)。次の難易度を開く(?diff= の時は開かない)
@@ -2060,6 +2121,7 @@ function endGame(kind, text) {
   S.result = { kind, text, at: S.t };
   phase = 'result';
   if (kind === 'win') onClear();
+  nextSet(); // 次に遊ぶ組を決めて先に読む(差し替えはタイトルへ戻るか、もう一度遊ぶ時)
   setTimeout(() => { if (phase === 'result') audio.stop(); }, kind === 'win' ? 1500 : 300);
 }
 
@@ -2477,6 +2539,8 @@ let lastPerf = performance.now(), fpsAvg = 60;
 // 画面が狭い時の文字の大きさ(input 3 章):拡縮した後に cssMin px を下回らないよう、その文字だけ大きく描く
 let viewScale = 1;
 const minPx = (size, cssMin) => Math.max(size, cssMin / viewScale);
+// 今の変形(fitOf など)の中で cssMin を下回らない大きさ。縦の配置は viewScale と縮みが違うので、こちらを使う(版 0.0.8)
+const minHere = (size, cssMin) => (MOBILE.on ? Math.max(size, cssMin * MOBILE.dpr / artPx()) : minPx(size, cssMin));
 function frame(perfNow) {
   requestAnimationFrame(frame);
   const dt = Math.min(0.05, Math.max(0.001, (perfNow - lastPerf) / 1000));
@@ -2490,6 +2554,7 @@ function frame(perfNow) {
   // ジャストのヒットストップ:描画だけ 2 フレーム止める(曲・判定の時刻は進む)
   if (S && S.hitStop > 0) { S.hitStop--; return; }
   fx.update(S && S.t < (S.fieldHoldUntil ?? -Infinity) ? 0 : dt); // 区域の押しのヒットストップ:フィールドの演出だけ止める(D224)
+  if (phase === 'title') warmWreck();
   const d0 = performance.now();
   draw(perfNow / 1000);
   drawMs = drawMs * 0.95 + (performance.now() - d0) * 0.05;
@@ -2927,7 +2992,7 @@ function drawTitleBody(now) {
   glow(g, W / 2, 200, 260, 'rgba(255,61,242,0.5)', 0.25 + 0.2 * pulse);
   neonText('mgcar', W / 2, 150, C.ally, 54); // 名前(N-25、版 0.0.6)
   neonText('MOCK', W / 2, 206, C.boss, 26);
-  neonText(chart?.header.title || songId, W / 2, 246, C.text, minPx(18, 12)); // 12 CSS px 以上(T29c)
+  drawSongRow();
   // 説明(T29c で今の決まりに直した。青い帯・紫の帯は D172 でレーンから消したので消した)。文字は全部 12 CSS px 以上(横向きのスマホは画面が縮むので大きくなる)
   const fz = (sz) => minPx(sz, 12);
   const lines = [
@@ -2948,10 +3013,13 @@ function drawTitleBody(now) {
   });
   let y = 340 + lines.length * dy + 4;
   y += wrapText(RULE_LINE, W / 2, y, 820, C.text, fz(13), fz(13) + 6) * (fz(13) + 6) + 10;
-  if (check.errors.length) {
+  if (check.errors.length && !setLoading()) {
     // 開始できない問題(赤)
     smallText('読み込みに失敗したので開始できません', W / 2, y, C.danger, fz(15), 'center', 'bold'); y += fz(15) + 8;
     for (const e of check.errors) y += wrapText(e.msg, W / 2, y, 820, '#ffb0bc', fz(13), fz(13) + 6) * (fz(13) + 6);
+    if (want.song) { smallText(input.source === 'touch' ? 'タップで読み直す' : 'Enter / Z / クリックで読み直す', W / 2, y, C.text, fz(13), 'center', 'bold'); y += fz(13) + 8; }
+  } else if (setLoading()) {
+    neonText('読み込み中…', W / 2, y + 12, C.sub, 24); y += 44;
   } else {
     g.globalAlpha = 0.6 + 0.4 * pulse;
     neonText(input.source === 'touch' ? 'タップで開始' : 'Enter / Z / クリックで開始', W / 2, y + 12, C.gold, 24);
@@ -2968,15 +3036,30 @@ function drawTitleBody(now) {
   }
 }
 
+// 曲の行:◀ 曲名　速さ ▶(選べない時は矢印なし)。12 CSS px 以上(T29c)
+function drawSongRow() {
+  const y = 246, fs = minHere(18, 12);
+  if (!want.song) { neonText(setLabel(want), W / 2, y, C.text, fs); return; }
+  if (SONG_FREE) {
+    rrect(W / 2 - SONG_ROW.w / 2, SONG_ROW.y - 18, SONG_ROW.w, 30, 8); g.fillStyle = 'rgba(10,14,30,0.55)'; g.fill();
+    g.strokeStyle = 'rgba(53,240,255,0.45)'; g.lineWidth = 1; g.stroke();
+    smallText('◀', W / 2 - SONG_ROW.w / 2 + 20, SONG_ROW.y - 3, C.ally, fs, 'center', 'bold');
+    smallText('▶', W / 2 + SONG_ROW.w / 2 - 20, SONG_ROW.y - 3, C.ally, fs, 'center', 'bold');
+  }
+  neonText(setLabel(want), W / 2, SONG_ROW.y - 3, C.text, fs);
+}
 // 縦のタイトルの下半分:タッチの操作の説明(キーボードの説明の代わり)と、長い行の折り返し
 function drawTitlePortrait(pulse) {
   const lines = [['移動', '下の帯の左半分(ジョイスティック)'], ['攻撃', '下の帯の右半分。棒が真ん中の枠で叩く'], ['アビリティ', '右上の丸を長押し → 離す(MP 40)'], ['', 'ピンクのボーナスは MP 0 でも'], tempoNew() ? ['敵の番', '避ける。緑だけ(押さなくてよい)'] : ['緑のノーツ', '左から薄く。押さなくてよい'], ['ストック', '右のノーツで +1。外した押しで使う']]; // T29c・T30b
   lines.forEach(([k, v], i) => { const y = 340 + i * 26; if (k) smallText(k, W / 2 - 120, y, C.ally, minPx(15, 12), 'right', 'bold'); smallText(v, W / 2 - 104, y, C.text, minPx(15, 12)); }); // 難易度の案内の分だけ下げた(T29b)
   let y = 340 + lines.length * 26 + 2;
   y += wrapText(RULE_LINE, W / 2, y, 440, C.text, 13, 18) * 18 + 16;
-  if (check.errors.length) {
+  if (check.errors.length && !setLoading()) {
     smallText('読み込みに失敗したので開始できません', W / 2, y, C.danger, 15, 'center', 'bold'); y += 22;
     for (const e of check.errors) y += wrapText(e.msg, W / 2, y, 440, '#ffb0bc', 13, 18) * 18;
+    if (want.song) { smallText('タップで読み直す', W / 2, y, C.text, minHere(13, 12), 'center', 'bold'); y += 22; }
+  } else if (setLoading()) {
+    neonText('読み込み中…', W / 2, y + 6, C.sub, 24); y += 44;
   } else {
     g.globalAlpha = 0.6 + 0.4 * pulse; neonText('タップで開始', W / 2, y + 6, C.gold, 24); g.globalAlpha = 1; y += 44;
   }
@@ -2997,7 +3080,7 @@ function drawDiffButtons() {
   if (unlockFx && unlockFx.done) drawNewTag(diffButtons().find((b) => b.id === unlockFx.id), 1);
   // 案内はボタンのすぐ下(前はボタンの上で曲名に重なって見えなかった、T29b)。12 CSS px 以上(input 3 章)
   if (URL_DIFF) smallText(`?diff=${DIFF_LABEL[URL_DIFF]}(開く状態は変えない)`, W / 2, 314, C.sub, minPx(12, 12), 'center', 'bold');
-  else if (!singleStart() && !(unlockFx && !unlockFx.done)) smallText(input.source === 'touch' ? 'タップで選ぶ' : '← → で難易度を選ぶ', W / 2, 314, C.sub, minPx(12, 12), 'center', 'bold');
+  else if (!singleStart() && !(unlockFx && !unlockFx.done)) smallText(input.source === 'touch' ? '難易度はタップで選ぶ' : '↑ ↓ で難易度を選ぶ', W / 2, 314, C.sub, minPx(12, 12), 'center', 'bold');
 }
 // START だけのタイトルのボタン(難易度の名前は出さない、D227)
 function drawStartButton(b) {
@@ -3325,11 +3408,22 @@ function mixColor(a, b, k) {
 const BREAK_LOOKS = ['broken', 'rage', 'shadow'];
 function breakLook() { const v = BREAK_Q || bossDef?.breakLook || 'broken'; return BREAK_LOOKS.includes(v) ? v : 'broken'; }
 // N-35(0.0.8):やられの段。0 = 1/2 より上、1 = 1/2 以下、2 = 1/4 以下、3 = 倒れた後
-function wreckStage() { if (!WRECK || !S) return 0; if (S.broken) return 3; const f = S.boss.maxHp > 0 ? S.boss.hp / S.boss.maxHp : 1; return f <= 0.25 + EPS ? 2 : f <= 0.5 + EPS ? 1 : 0; }
-function wreckArt() {
-  const st = wreckStage();
-  if (WRECK) return { wreckKind: WRECK, wreck: Math.min(2, st), rust: [0, 0.35, 0.6, 0.55][st], drip: [0, 1.1, 0.5, 0.5][st], glowK: [1, 0.75, 0.5, 1][st] };
-  return { wreck: 0, rust: 0, drip: 0, glowK: 1 };
+function wreckStage() { if (!S) return 0; if (S.broken) return 3; const f = S.boss.maxHp > 0 ? S.boss.hp / S.boss.maxHp : 1; return f <= 0.25 + EPS ? 2 : f <= 0.5 + EPS ? 1 : 0; }
+// 割れた形の下慣らし:HP が 1/2 を切って初めて描くと、ブラウザがその道を速くするまで描く時間が延びる(V008-8 で測った:PC の 1/2 の段 中央 1.1 → 1.9 ms)。
+//  タイトルの間に、画面に出さない小さな板へ 1 フレーム 4 枚ずつ、合わせて 1200 枚まで描いておく
+let warmN = 0, warmG = null, warmBoss = null;
+function warmWreck() {
+  if (warmN >= 1200) return;
+  if (!warmG) { const c = document.createElement('canvas'); c.width = c.height = 120; warmG = c.getContext('2d'); warmBoss = createBoss({ r: BOSS_R }); }
+  for (let i = 0; i < 4; i++, warmN++) { // 満も入れて 4 段。値の並びは bossArtState と同じにする(違うと本番で最適化がやり直しになる)
+    const st = warmN % 4, k = (warmN % 60) / 60;
+    warmBoss.draw(warmG, { x: 60.5, y: 70.5, r: BOSS_R, t: warmN / 60, beat: warmN / 26, pulse: 1 - k, face: 1.6, look: st === 3 ? 'broken' : 'alive', windup: st === 3 ? 0 : k, big: 0, fire: k > 0.8 ? k : 0, hit: k > 0.9 ? k : 0, enemyTurn: k < 0.5, calm: false, heightK: 1.1, pxScale: 1.5, ...wreckValues(st) });
+  }
+  if (warmN >= 1200) warmG = warmBoss = null;
+}
+function wreckArt() { return wreckValues(wreckStage()); }
+function wreckValues(st) {
+  return { wreck: Math.min(2, st), rust: [0, 0.35, 0.6, 0.55][st], drip: [0, 1.1, 0.5, 0.5][st], glowK: [1, 0.75, 0.5, 1][st] };
 }
 // オイルのしずく(ボスの絵の座標。z = 高さ)と床のしみ。粒は下へ落ちるだけで光らない。揺れを減らす設定では間を倍に・落ちる速さを半分に
 function oilTick(t, drip) {
@@ -3389,14 +3483,14 @@ function drawBossBroken(look, t, beat, pulse) {
 }
 function drawBoss(t, beat, pulse) {
   g.save(); if (bossUnderTele(t)) g.globalAlpha *= 0.7;
-  if (WRECK) { oilTick(t, wreckArt().drip); drawOil('floor'); } // N-35(0.0.8)
+  oilTick(t, wreckArt().drip); drawOil('floor'); // N-35(0.0.8)
   if (S.broken) { if (!drawBossBreaking(t, beat, pulse)) drawBossBroken(breakLook(), t, beat, pulse); }
   else {
     const b = BOSS_POS;
-    glow(g, b.x, b.y, BOSS_R * 3.2 * bossGlowK(), 'rgba(255,61,242,0.7)', (0.35 + 0.35 * pulse) * (WRECK ? wreckArt().glowK : 1)); // N-35:やられの段で光を弱める
+    glow(g, b.x, b.y, BOSS_R * 3.2 * bossGlowK(), 'rgba(255,61,242,0.7)', (0.35 + 0.35 * pulse) * wreckArt().glowK); // N-35:やられの段で光を弱める
     drawBossArt('alive', t, beat, pulse);
   }
-  if (WRECK) drawOil('drops');
+  drawOil('drops');
   g.restore();
 }
 
@@ -4301,13 +4395,15 @@ function breakLine() {
   const s = S.stats, pct = Math.round(100 * Math.max(0, S.broken.at) / S.songEnd);
   return `撃破 曲の ${pct}% / 撃破後のダメージ ${s.dmgAfterBreak} / 撃破後の被弾 ${s.hurtAfterBreak}`;
 }
+// 遊んだ曲と速さ(want は次の組に変わっているので、遊び始めた時の控えから)
+const playedLabel = () => (lastPlayed ? setLabel(lastPlayed) : chart.header.title || cur.id);
 function drawResult() {
   fillScreen('rgba(2,3,10,0.78)');
   const r = S.result, s = S.stats, win = r.kind === 'win';
   glow(g, W / 2, 170, 220, win ? GOLD_A(0.7) : 'rgba(255,64,96,0.7)', 0.35);
   neonText(win ? 'CLEAR' : 'FAILED', W / 2, 160, win ? C.gold : C.danger, 60);
   neonText(r.text, W / 2, 218, C.text, 20, 'center', 'normal');
-  smallText(`難易度:${DIFF_LABEL[CONFIG.difficulty] || CONFIG.difficulty}`, W / 2, 240, C.sub, 13, 'center', 'bold');
+  smallText(`${playedLabel()} ・ 難易度:${DIFF_LABEL[CONFIG.difficulty] || CONFIG.difficulty}`, W / 2, 240, C.sub, minHere(13, 12), 'center', 'bold');
   const rate = s.accentTotal ? Math.round(100 * s.accents / s.accentTotal) : 0;
   const acc = Math.round(100 * accuracyOf(s));
   // 一番大きく:精度 % とアクセント取得率(ui 8)
@@ -4425,6 +4521,7 @@ window.__mock = {
   // プレイ中に入力を入れる(type = 'attack' | 'down' | 'up'、t を省くと今の曲の時刻)
   queueInput(type, t = songTimeAt(performance.now())) { inputQueue.push({ t, order: { attack: 0, attackUp: 0.5, up: 1, down: 2 }[type], type }); },
   get check() { return check; },
+  get set() { return { want: { ...want }, cur: cur?.id ?? null, loading: setLoading(), ready: job?.set?.id ?? null, jobNo, lastPlayed, free: SONG_FREE }; }, stepSong, // 曲の組(版 0.0.8、確かめ用)
   get fx() { return fx; }, get perf() { return { fps: fpsAvg, drawMs }; },
   mobileLayout() { return MOBILE.on ? { ...(MOBILE.portrait ? portraitParts() : mobileParts()), vw: MOBILE.vw, vh: MOBILE.vh, s: MOBILE.s, gutter: MOBILE.gutter, safe: MOBILE.safe, portrait: MOBILE.portrait, view: { ...VIEW } } : null; }, // スマホの配置(確かめ用)
   get orient() { return MOBILE.on ? (MOBILE.portrait ? 'portrait' : 'landscape') : 'pc'; }, portraitGeom, PORTRAIT,

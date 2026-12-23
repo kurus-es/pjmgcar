@@ -200,9 +200,11 @@ const warnCount = () => check.warnings.filter((w) => w.level === 'warn').length;
 function stepSong(d) { if (SONG_FREE) nextSet(SONGS[(SONGS.indexOf(want.song) + d + SONGS.length) % SONGS.length]); }
 
 let wakeLock = null;
+let blurred = false; // 読み込みを待つ間に窓から外れた印(戻れば消す)
 // START もリトライも同じ道。タップの中で先に音を動かしてから(iOS は利用者の操作の中でしか音が出ない)、読み終わりを待つ
 async function startGame() {
   if (phase === 'loading') return;
+  blurred = false;
   const retry = phase !== 'title';
   if (!retry && !canStart() && !want.song) return; // 確かめ用の曲が読めない時は始めない(今までどおり)
   // スマホ:全部の画面にし、画面が暗くならないようにする(使えないブラウザでは何もしない。input 2 章)
@@ -224,7 +226,7 @@ async function startGame() {
   laneHintOn = lsGet('mockLaneHintSeen') !== '1';
   audio.start(chart.bgm, CONFIG.leadIn);
   phase = 'playing';
-  if (document.hidden) pauseGame(); // 読み込みを待つ間に隠れた
+  if (document.hidden || blurred) pauseGame(); // 読み込みを待つ間に、隠れた・ほかの窓へ移った
 }
 
 // 曲の終わり = BGM の音の鳴り終わりの一番遅い時刻と、最後のノートの時刻の遅い方(combat 8)
@@ -1353,7 +1355,8 @@ canvas.addEventListener('pointerdown', (e) => {
   else if (phase === 'paused') resumeGame();
 });
 document.addEventListener('visibilitychange', () => { if (document.hidden) pauseGame(); });
-window.addEventListener('blur', () => pauseGame());
+window.addEventListener('blur', () => { if (phase === 'loading') blurred = true; pauseGame(); });
+window.addEventListener('focus', () => { blurred = false; });
 
 // 入力は時刻の順に 1 つずつ。同じ時刻なら 攻撃 → リリース → 押し始め(combat 1)
 function processInputs() {
@@ -1735,7 +1738,10 @@ function abilityUp(t) {
   const mpBefore = S.mp;
   if (c.kind === 'phase') { mpFactor = CONFIG.phaseChargeBase + S.mp * CONFIG.phaseChargePerMp; S.mp = 0; c.phase.phaseShot = true; }
   else if (c.kind === 'bonus') { if (CONFIG.bonusMpCost > 0) { const used = Math.min(S.mp, CONFIG.bonusMpCost); mpFactor = 0.5 + used / 60; S.mp -= used; } if (kind === 'bonus') addMp(CONFIG.bonusMpGain); } // D194:MP を使わず × 1.0、◎ で離せたら MP +8
-  else S.mp = Math.max(0, S.mp - CONFIG.abilityCost);
+  else { // 貯めの間にノーツ外の守りで MP を使って費用に足りなくなった分だけ弱める(V008-9 の指摘 2)。?offkeep=off では前のまま
+    if (offKeepOn()) mpFactor = Math.min(1, S.mp / CONFIG.abilityCost);
+    S.mp = Math.max(0, S.mp - CONFIG.abilityCost);
+  }
   // リリースの拍外:ノーツ外方式ではノーツ外にしない(m もコンボも変わらない。D93)。前の方式は攻撃の拍外と同じ罰
   if (kind === 'loose') { if (CONFIG.offBeatMode !== 'notes') offBeatPenalty(t); S.stats.releaseGrades.OFF++; }
   else { bumpCombo(); S.groove++; S.stats.releaseGrades[grade]++; } // リリースもノリは刻みと同じ扱い(combat 3.3)
@@ -2973,7 +2979,7 @@ function drawNoticeCount(x, y) {
   smallText(`譜面の警告 ${n} 件${DEBUG ? '' : '(?debug=1 で一覧)'}`, x, y, C.notice, minPx(11, 12), 'right', 'bold');
 }
 
-const RULE_LINE = 'ノーツの上で押すとコンボが続き、レモン色の棒(アクセント)で倍率が上がる。ノーツ外で押すとコンボが切れ、増えすぎると倍率が下がる'; // ◆ は D180 で棒になった(T29c)
+const RULE_LINE = 'ノーツの上で押すとコンボが続き、レモン色の棒(アクセント)で倍率が上がる。外して押しても、ストックか MP があればコンボは切れない'; // ◆ は D180 で棒になった(T29c)
 // ノーツ外の理由(ui 3、D119)
 const OFF_REASON = { early: '早い', late: '遅い', double: '2度押し', rest: '休み' };
 function drawTitle(now) { drawTitleBody(now); drawVersionTag(); drawUnlockFx(now); }
@@ -3080,7 +3086,11 @@ function drawDiffButtons() {
   if (unlockFx && unlockFx.done) drawNewTag(diffButtons().find((b) => b.id === unlockFx.id), 1);
   // 案内はボタンのすぐ下(前はボタンの上で曲名に重なって見えなかった、T29b)。12 CSS px 以上(input 3 章)
   if (URL_DIFF) smallText(`?diff=${DIFF_LABEL[URL_DIFF]}(開く状態は変えない)`, W / 2, 314, C.sub, minPx(12, 12), 'center', 'bold');
-  else if (!singleStart() && !(unlockFx && !unlockFx.done)) smallText(input.source === 'touch' ? '難易度はタップで選ぶ' : '↑ ↓ で難易度を選ぶ', W / 2, 314, C.sub, minPx(12, 12), 'center', 'bold');
+  else if (!(unlockFx && !unlockFx.done)) {
+    const touch = input.source === 'touch';
+    const s = singleStart() ? (SONG_FREE && !touch ? '← → で曲を選ぶ' : '') : touch ? '難易度はタップで選ぶ' : SONG_FREE ? '← → で曲 ・ ↑ ↓ で難易度' : '↑ ↓ で難易度を選ぶ';
+    if (s) smallText(s, W / 2, 314, C.sub, minPx(12, 12), 'center', 'bold');
+  }
 }
 // START だけのタイトルのボタン(難易度の名前は出さない、D227)
 function drawStartButton(b) {

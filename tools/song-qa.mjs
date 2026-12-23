@@ -1,13 +1,14 @@
 // 曲ごとのボットの確かめ(版 0.0.2、作業 V002-4。設計書 work/V002-design.md の 6 章)
-//   node tools/song-qa.mjs <曲>            … 6.3 の表の行を全部(kawari で 10 分ほど。背景で流す)
+//   node tools/song-qa.mjs <曲>-<BPM>      … 6.3 の表の行を全部(例 kawari-140。test も可。曲の名前だけは速さがランダムなので止める)
 // NG が 1 つでもあれば 1 で終わる(版 0.0.8、N-8)。曲は組の名前でもよい(例 jazz-140。サビの区切りは速さの尾 -140 を除いた名前で引く)
-//   node tools/song-qa.mjs <曲> --quick    … seed を減らして先に数件だけ(落ち方を見る。quality.md「テストの流し方」1)
+//   node tools/song-qa.mjs <曲>-<BPM> --quick … seed を減らして先に数件だけ(落ち方を見る。quality.md「テストの流し方」1)
 // tools/qa/harness.mjs を読むだけで使う(書き換えない)。?song=<曲>&mute=1 で本物の src/main.js を動かし、
 // ボス HP は songs/<曲>/attacks.json から読む。行の中身は tools/qa/cr-check.mjs・c1-check.mjs の行を写した物(決め方は D239・D242〜D246)
 import { readFileSync } from 'node:fs';
 import { createHarness } from './qa/harness.mjs';
 
 const song = process.argv[2] || 'test';
+if (['kawari', 'jazz', 'chip'].includes(song)) { console.error(`曲は <曲>-<BPM> で書く(例 ${song}-140)。${song} だけでは速さがランダムになり、HP と合わない`); process.exit(1); }
 const quick = process.argv.includes('--quick');
 const t0 = Date.now();
 const boss = JSON.parse(readFileSync(new URL(`../songs/${song}/attacks.json`, import.meta.url), 'utf8')).boss;

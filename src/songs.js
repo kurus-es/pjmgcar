@@ -3,7 +3,8 @@ export const SONGS = ['kawari', 'jazz', 'chip'];
 export const BPMS = [130, 140, 150];
 
 // ?song= の読み方:曲の名前 → 曲だけ決めて速さはランダム / <曲>-<BPM> → 組を決め打ち / ほか(test など)→ そのフォルダをそのまま
-export function parseSong(q) {
+export function parseSong(v) {
+  const q = String(v).trim().toLowerCase(); // 大文字で書いても同じ曲
   if (SONGS.includes(q)) return { song: q, bpm: null, id: null };
   const m = /^([a-z]+)-(\d+)$/.exec(q);
   if (m && SONGS.includes(m[1]) && BPMS.includes(Number(m[2]))) return { song: m[1], bpm: Number(m[2]), id: q };

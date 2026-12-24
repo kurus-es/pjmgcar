@@ -1,6 +1,6 @@
 // モックの調整値。仕様は docs/spec/combat.md(9 章に一覧)。「仮」の値は触って調整してよい。
 // 画面に出す版の番号(N-20、設計書 2 章)。版を上げる時はこの 1 行だけを替える
-export const GAME_VERSION = '0.0.8';
+export const GAME_VERSION = '0.0.9';
 // スマホの配置で描く細かさ。画面(main.js)とタッチの部品(input.js)の 2 枚とも同じ値にする
 export const phoneDpr = () => Math.min(CONFIG.phoneDpr, window.devicePixelRatio || 1);
 export const CONFIG = {

@@ -1,5 +1,5 @@
 // 配る物を作る台本(版 0.0.3)。node tools/build-web.mjs [名前]
-// index.html・manifest.json・src/・songs/kawari/・songs/test/ だけを dist/web/ に写し、dist/<名前>.zip を作る。
+// index.html・manifest.json・src/・3 曲 × 3 つの速さの 9 組(songs/<曲>-<BPM>/)・songs/test/ だけを dist/web/ に写し、dist/<名前>.zip を作る。
 // - 前の dist/web/ と zip は消して作り直す
 // - zip の一番上に index.html、中の区切りは '/'。ファイル名は大文字・小文字まで元のまま(itch.io は区別する)
 // - 同じ中身なら同じ zip になるよう、並びは名前順、時刻は固定(1980-01-01 00:00)、圧縮は deflate(zlib)
@@ -11,7 +11,8 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const NAME = process.argv[2] || 'pjMgcar-web';
-const INCLUDE = ['index.html', 'manifest.json', 'src', 'songs/kawari', 'songs/test'];
+const SETS = ['kawari', 'jazz', 'chip'].flatMap((s) => [130, 140, 150].map((b) => `songs/${s}-${b}`)); // songs/kawari(124)は比べる基準なので配らない
+const INCLUDE = ['index.html', 'manifest.json', 'src', ...SETS, 'songs/test'];
 const DIST = path.join(ROOT, 'dist');
 const OUT = path.join(DIST, 'web');
 const ZIP = path.join(DIST, `${NAME}.zip`);

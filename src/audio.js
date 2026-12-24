@@ -13,21 +13,25 @@ export class AudioEngine {
     this.sources = new Set();
   }
 
-  async loadWavs(baseUrl, wavMap) {
-    const missing = [];
+  // 1 組ぶんの音を別の入れ物に読む(今の buffers は触らない。差し替えは呼ぶ側)。signal が止まったら途中でやめる
+  async decodeWavs(baseUrl, wavMap, signal) {
+    const missing = [], buffers = {};
     await Promise.all(Object.entries(wavMap).map(async ([id, file]) => {
       const names = [file, file.replace(/\.wav$/i, '.ogg'), file.replace(/\.ogg$/i, '.wav')];
       for (const name of [...new Set(names)]) {
+        if (signal?.aborted) return;
         try {
-          const res = await fetch(baseUrl + name);
+          const res = await fetch(baseUrl + name, { signal });
           if (!res.ok) continue;
-          this.buffers[id] = await this.ctx.decodeAudioData(await res.arrayBuffer());
+          const buf = await res.arrayBuffer();
+          if (signal?.aborted) return;
+          buffers[id] = await this.ctx.decodeAudioData(buf);
           return;
         } catch { /* 次の拡張子を試す */ }
       }
       missing.push(file);
     }));
-    return missing;
+    return { buffers, missing };
   }
 
   start(bgmEvents, leadIn) {

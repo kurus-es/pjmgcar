@@ -1,8 +1,11 @@
 // 曲 kawari を作る(版 0.0.2 の V002-4 で作り、版 0.0.5 の V005-3 でジャズ風に、版 0.0.6 の V006-7 でボス戦の張りのある音に作り直した。設計書 versions/0.0.6/design_0.0.6.md の 6 章)
-// 使い方: node tools/gen-song-kawari.mjs        … 譜面(kawari.bms)と attacks.json だけ
-//         node tools/gen-song-kawari.mjs --wav  … 音(bar_000.wav〜bar_083.wav)も作り直す。同じ種なら何度作っても同じ音
-//         node tools/gen-song-kawari.mjs --check … 書き出した WAV を数で確かめる(音は鳴らさない)
-// 出力先: songs/kawari/
+// 版 0.0.8(V008-7)から 3 曲(kawari・jazz・chip)× 3 つの速さ(130・140・150 BPM)の 9 組を作る共通の台本。
+// 使い方: node tools/gen-song-kawari.mjs <曲>-<BPM>         … 譜面(<曲>-<BPM>.bms)と attacks.json だけ(例 jazz-140)
+//         node tools/gen-song-kawari.mjs <曲>-<BPM> --wav   … 音(bar_000.wav〜bar_083.wav)も作り直す。同じ種なら何度作っても同じ音
+//         node tools/gen-song-kawari.mjs <曲>-<BPM> --check … 書き出した WAV を数で確かめる(音は鳴らさない)
+//         <曲>-<BPM> の代わりに --all で 9 組を順に。--out <フォルダ> で songs/ の代わりにそこへ書く(読む)
+// 出力先: songs/<曲>-<BPM>/
+// kawari-124 は版 0.0.7 の songs/kawari/(比べる基準。書き換えない)と同じ物を作る。--out が要る。台本を直したらこれで音が変わっていないことを見る
 //
 // 作りの芯(版 0.0.2 の設計書 5.5):番の表 TURN_TABLE を「1 か所」に持ち、そこから
 //   (1) BMS の ch32(番の切り替え)、(2) 小節ごとの曲調(敵の番 = シンセ / こちらの番 = 8 ビット)
@@ -21,17 +24,36 @@
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const outDir = join(root, 'songs', 'kawari');
+const argv = process.argv.slice(2), outAt = argv.indexOf('--out');
+const outRoot = outAt >= 0 ? argv[outAt + 1] : null;
+if (outAt >= 0 && !outRoot) throw new Error('--out の後にフォルダが要る');
+const TEMPOS = [130, 140, 150];
+if (argv.includes('--all')) { // 9 組を 1 つずつ別のプロセスで
+  let bad = 0;
+  for (const s of ['kawari', 'jazz', 'chip']) for (const b of TEMPOS) {
+    console.log(`## ${s}-${b}`);
+    if (spawnSync(process.execPath, [fileURLToPath(import.meta.url), `${s}-${b}`, ...argv.filter((a) => a !== '--all')], { stdio: 'inherit' }).status !== 0) bad++;
+  }
+  process.exit(bad ? 1 : 0);
+}
+const TARGET = argv.find((a, i) => !a.startsWith('--') && !(outAt >= 0 && i === outAt + 1)) || '';
+const [, SONG, BPM_ARG] = /^(kawari|jazz|chip)-(\d+)$/.exec(TARGET) || [];
+const OLD = TARGET === 'kawari-124'; // 版 0.0.7 の kawari
+if (!SONG || !(OLD || TEMPOS.includes(+BPM_ARG))) throw new Error('使い方: gen-song-kawari.mjs <kawari|jazz|chip>-<130|140|150> [--wav] [--check] [--out フォルダ] か --all');
+if (OLD && !outRoot) throw new Error('kawari-124 は比べる基準。--out を付けて別のフォルダへ');
+const NAME = OLD ? 'kawari' : TARGET;
+const outDir = join(outRoot || join(root, 'songs'), NAME);
 mkdirSync(outDir, { recursive: true });
 
 // ---------- 曲の形 ----------
-const BPM = 124;
-const BEAT = 60 / BPM; // 0.484 秒
-const BAR = BEAT * 4; // 1.935 秒
+const BPM = +BPM_ARG;
+const BEAT = 60 / BPM; // 124 で 0.484 秒、150 で 0.4 秒(R3 の着弾の間の線ちょうど。150 より速くしない)
+const BAR = BEAT * 4;
 const LAST = 83; // 小節 0〜83
-const SEED = 20261210; // 乱数の種(これを変えない限り、何度作っても同じ音)
+const SEED = { kawari: 20261210, jazz: 20261212, chip: 20261214 }[SONG]; // 乱数の種(これを変えない限り、何度作っても同じ音。jazz・chip は見本と同じ種)
 
 // ---------- 番の表(ここだけが番の正本)----------
 // 部ごとに [最初の小節, 番の並び]。E = 敵の番(シンセ)、P = こちらの番(8 ビット)、数字は小節数
@@ -65,6 +87,9 @@ const CH = {
   Cmaj7: { root: 48, iv: [0, 4, 7, 11, 14] }, Fmaj7: { root: 53, iv: [0, 4, 7, 11, 14] }, Bm7b5: { root: 47, iv: [0, 3, 6, 10] },
   E7b9: { root: 52, iv: [0, 4, 7, 10, 13] }, Em7: { root: 52, iv: [0, 3, 7, 10] }, Bbmaj7: { root: 46, iv: [0, 4, 7, 11, 14] },
   A7b9: { root: 57, iv: [0, 4, 7, 10, 13] },
+  // chip 用(9 度なし)
+  Am: { root: 57, iv: [0, 3, 7, 10] }, Dm: { root: 50, iv: [0, 3, 7, 10] }, G: { root: 55, iv: [0, 4, 7, 10] }, C: { root: 48, iv: [0, 4, 7, 11] },
+  F: { root: 53, iv: [0, 4, 7, 11] }, E7: { root: 52, iv: [0, 4, 7, 10] },
 };
 const pcsOf = (c) => CH[c].iv.map((i) => (CH[c].root + i) % 12);
 // 3 和音(旋律の強い拍・8 ビットのアルペジオ用):根・3 度・5 度(5 度が無い和音は 7 度)
@@ -72,14 +97,20 @@ const triad = (c) => { const { root: r, iv } = CH[c]; return [r, r + iv[1], r + 
 // エレピの押さえ方:根を除いた和音の音を 55〜66 の 1 オクターブに寄せる(低音が根を弾く)
 const voicing = (c) => { const { root: r, iv } = CH[c]; const pcs = [...new Set((iv.length >= 5 ? iv.slice(1) : iv).map((i) => (r + i) % 12))]; return pcs.map((pc) => 55 + ((pc - 55 % 12 + 12) % 12)).sort((a, b) => a - b); };
 const pairs = (list) => list.flatMap((c) => [c, c]);
-const SABI_CYCLE = ['Dm9', 'G13', 'Cmaj7', 'Fmaj7', 'Bm7b5', 'E7b9', 'Am9', 'A7b9'];
+// 曲ごとの和音の並び(A・B・C は 2 小節ずつ、S は 8 小節で一回り)。kawari = 短調寄り、jazz = 長調寄り(Fmaj7・Cmaj7・G13 を多く)、chip = 7 度までの簡単な和音
+const PROG = {
+  kawari: { A: ['Am9', 'Dm9', 'G13', 'Cmaj7', 'Fmaj7', 'Bm7b5', 'E7b9', 'Am9'], B: ['Fmaj7', 'Em7', 'Dm9', 'Cmaj7', 'Bbmaj7', 'Am9', 'Bm7b5', 'E7b9'], C: ['Dm9', 'Am9', 'Bbmaj7', 'E7b9', 'Dm9', 'Am9', 'Bbmaj7', 'E7b9'],
+    S: ['Dm9', 'G13', 'Cmaj7', 'Fmaj7', 'Bm7b5', 'E7b9', 'Am9', 'A7b9'], sEnd: ['Am9', 'E7b9'], end: ['Dm9', 'E7b9', 'Am9'] },
+  jazz: { A: ['Fmaj7', 'G13', 'Cmaj7', 'Am9', 'Dm9', 'G13', 'Cmaj7', 'E7b9'], B: ['Fmaj7', 'Em7', 'Dm9', 'G13', 'Cmaj7', 'Am9', 'Bm7b5', 'E7b9'], C: ['Dm9', 'G13', 'Cmaj7', 'Am9', 'Dm9', 'G13', 'Bm7b5', 'E7b9'],
+    S: ['Fmaj7', 'G13', 'Em7', 'Am9', 'Dm9', 'G13', 'Cmaj7', 'E7b9'], sEnd: ['Cmaj7', 'E7b9'], end: ['Dm9', 'E7b9', 'Am9'] },
+  chip: { A: ['Am', 'F', 'G', 'C', 'Dm', 'E7', 'F', 'E7'], B: ['F', 'G', 'Am', 'C', 'F', 'G', 'Dm', 'E7'], C: ['Dm', 'Am', 'F', 'E7', 'Dm', 'F', 'G', 'E7'],
+    S: ['Am', 'F', 'C', 'G', 'Am', 'F', 'Dm', 'E7'], sEnd: ['Dm', 'E7'], end: ['Dm', 'E7', 'Am'] },
+}[SONG];
 const CHORDS = [
-  'Am9', // 0(カウント、鳴らさない)
-  ...pairs(['Am9', 'Dm9', 'G13', 'Cmaj7', 'Fmaj7', 'Bm7b5', 'E7b9', 'Am9']), // A 1〜16
-  ...pairs(['Fmaj7', 'Em7', 'Dm9', 'Cmaj7', 'Bbmaj7', 'Am9', 'Bm7b5', 'E7b9']), // B 17〜32
-  ...pairs(['Dm9', 'Am9', 'Bbmaj7', 'E7b9', 'Dm9', 'Am9', 'Bbmaj7', 'E7b9']), // C 33〜48
-  ...SABI_CYCLE, ...SABI_CYCLE, ...SABI_CYCLE, ...SABI_CYCLE.slice(0, 6), 'Am9', 'E7b9', // サビ 49〜80(最後は E7 で終わりへ渡す)
-  'Dm9', 'E7b9', 'Am9', // 終わり 81〜83
+  PROG.end[2], // 0(カウント、鳴らさない)
+  ...pairs(PROG.A), ...pairs(PROG.B), ...pairs(PROG.C), // A 1〜16・B 17〜32・C 33〜48
+  ...PROG.S, ...PROG.S, ...PROG.S, ...PROG.S.slice(0, 6), ...PROG.sEnd, // サビ 49〜80(最後は E7 で終わりへ渡す)
+  ...PROG.end, // 終わり 81〜83
 ];
 if (CHORDS.length !== LAST + 1) throw new Error('和音の数が小節の数と合わない');
 
@@ -160,7 +191,17 @@ for (const [m, b, id] of ATK.sort((x, y) => x[0] - y[0] || x[1] - y[1])) ev(m, b
 // ---------- attacks.json ----------
 // 攻撃は今のテスト曲(songs/test/attacks.json)の種類を使い回す(新しい攻撃は作らない)。0A だけ予兆を 16 拍に
 // ボス HP は版 0.0.2 の曲の設計 6.2 の決め方で測った値(tools/song-qa.mjs kawari の「ボス HP の決め方どおりの値」の行)
-const BOSS = { name: 'Phase Warden', hp: 40856, hpEasy: 20543, hpVeryEasy: 11142, breakLook: 'broken' };
+// 版 0.0.8:組ごとに決める([Normal, Easy, VeryEasy])。Easy は 0E の半径を 150 にして測った、初心者ボットの被弾が 1 回の値(半径 210 では被弾 0 回で約 25 % 跳ねるため。設計書 0.0.8 の 1.4)
+// 3 曲は譜面(番・ノーツ・攻撃)が同じなので、測った値は曲によらず速さだけで決まる
+const HP = {
+  124: [40856, 20543, 11142], // 版 0.0.7 の kawari のまま
+  130: [39952, 21745, 11711],
+  140: [39595, 21722, 11711],
+  150: [39240, 21704, 11711],
+}[BPM];
+const BOSS = { name: 'Phase Warden', hp: HP[0], hpEasy: HP[1], hpVeryEasy: HP[2], breakLook: 'broken' };
+// 0E の安全地帯の半径:143 BPM から予兆 7 拍で 150 は狭すぎる(R1)ので 210 に(9 組とも同じ)
+const SAFE_R = OLD ? 150 : 210;
 const ATTACKS = {
   '01': { name: '追尾サークル', shape: 'circle', at: 'player', radius: 80, telegraph: 3, damage: 15 },
   '02': { name: 'ビーム', shape: 'line', from: 'boss', aim: 'player', width: 80, length: 1900, telegraph: 3, damage: 20 },
@@ -175,7 +216,7 @@ const ATTACKS = {
   '0B': { name: '横なぎ', shape: 'line', from: [0, 760], angleDeg: 0, width: 140, length: 1200, telegraph: 3, damage: 20 },
   '0C': { name: '縦なぎ', shape: 'line', from: [600, 0], angleDeg: 90, width: 140, length: 1250, telegraph: 3, damage: 20 },
   '0D': { name: '連鎖爆発', shape: 'seq', stepBeats: 1, telegraph: 3, damage: 15, parts: [240, 480, 720, 960].map((x) => ({ shape: 'circle', at: [x, 860], radius: 110 })) },
-  '0E': { name: '二つの安全地帯', shape: 'safezone', safe: [[300, 625, 150], [900, 625, 150]], telegraph: 7, damage: 25 },
+  '0E': { name: '二つの安全地帯', shape: 'safezone', safe: [[300, 625, SAFE_R], [900, 625, SAFE_R]], telegraph: 7, damage: 25 },
 };
 const attacksJson = {
   boss: BOSS,
@@ -189,7 +230,7 @@ writeFileSync(join(outDir, 'attacks.json'), JSON.stringify(attacksJson, null, 2)
 {
   const lines = [
     '*---------------------- HEADER FIELD',
-    '#PLAYER 1', '#GENRE MOCK', '#TITLE Kawari Test Beat', '#ARTIST generated', `#BPM ${BPM}`,
+    '#PLAYER 1', '#GENRE MOCK', `#TITLE ${OLD ? 'Kawari Test Beat' : SONG}`, '#ARTIST generated', `#BPM ${BPM}`,
     '#PLAYLEVEL 1', '#RANK 3', '#LNTYPE 1',
     ...Array.from({ length: LAST + 1 }, (_, m) => `#WAV${wavId(m)} bar_${String(m).padStart(3, '0')}.wav`),
     '', '*---------------------- MAIN DATA FIELD',
@@ -212,7 +253,7 @@ writeFileSync(join(outDir, 'attacks.json'), JSON.stringify(attacksJson, null, 2)
     const step = used.reduce((a, i) => gcd(a, i), 48);
     lines.push(`#${k}:${L.filter((_, i) => i % step === 0).join('')}`);
   }
-  writeFileSync(join(outDir, 'kawari.bms'), lines.join('\r\n') + '\r\n');
+  writeFileSync(join(outDir, `${NAME}.bms`), lines.join('\r\n') + '\r\n');
 }
 
 // =====================================================================
@@ -230,8 +271,8 @@ function rngFor(m, salt = 0) {
 }
 
 // ---------- ズレ(版 0.0.7)----------
-const SWING = 0.64; // 8 分の裏の位置(拍の割合。0.5 = 跳ねない)
-const LAY = [0.015, 0.03]; // 溜め(秒)の幅
+const SWING = SONG === 'chip' ? 0.56 : 0.64; // 8 分の裏の位置(拍の割合。0.5 = 跳ねない)。chip は 8 ビットなので弱め
+const LAY = SONG === 'chip' ? [0.005, 0.015] : [0.015, 0.03]; // 溜め(秒)の幅。速さで変えない
 // 小節の中の時刻を跳ねさせる(拍の頭は動かない。8 分の裏 → SWING、16 分はその間を直線で)
 const sw = (t) => { const b = Math.floor(t / BEAT + 1e-9); const f = Math.max(0, t / BEAT - b); return (b + (f < 0.5 ? f * (SWING / 0.5) : SWING + (f - 0.5) * ((1 - SWING) / 0.5))) * BEAT; };
 const layOf = (rd) => LAY[0] + rd() * (LAY[1] - LAY[0]);
@@ -243,7 +284,19 @@ const hit = (m, kind, t) => HITS.push({ m, kind, t });
 // ---------- 旋律(2 つの曲調で同じ音の高さ)----------
 // 部ごとに別のリズム・音域。落ち着かせるため、8 分と 4 分が中心で、音の数を前の版より減らし、間を空ける
 // リズムの型:[16 分の位置, 長さ(16 分)]。位置は偶数(8 分の上)だけにして、敵の番では裏を跳ねさせる
-const RHY = {
+const RHY = SONG === 'jazz' ? {
+  A: [[[0, 4], [4, 2], [6, 2], [8, 4], [12, 4]], [[0, 6], [6, 2], [8, 8]], [[2, 2], [4, 2], [6, 2], [8, 6], [14, 2]], [[0, 4], [4, 4], [8, 8]]],
+  B: [[[0, 6], [6, 2], [8, 4], [12, 4]], [[2, 4], [6, 2], [8, 8]], [[0, 2], [2, 2], [4, 4], [8, 2], [10, 6]], [[0, 8], [8, 6], [14, 2]]],
+  C: [[[2, 2], [4, 2], [6, 4], [10, 2], [12, 4]], [[0, 4], [6, 2], [8, 4], [12, 4]], [[0, 2], [2, 4], [6, 2], [8, 2], [10, 6]], [[0, 6], [6, 2], [8, 8]]],
+  S: [[[0, 2], [2, 2], [4, 2], [6, 6], [12, 4]], [[0, 4], [4, 2], [6, 2], [8, 6], [14, 2]], [[0, 6], [6, 2], [8, 2], [10, 2], [12, 4]], [[0, 4], [4, 4], [8, 4], [12, 4]]],
+  END: [[[0, 4], [4, 4], [8, 8]], [[0, 16]], [[0, 16]]],
+} : SONG === 'chip' ? {
+  A: [[[0, 4], [4, 2], [6, 2], [8, 4], [12, 4]], [[0, 2], [2, 2], [4, 4], [8, 4], [12, 4]], [[0, 6], [6, 2], [8, 2], [10, 2], [12, 4]], [[0, 4], [4, 4], [8, 8]]],
+  B: [[[0, 2], [2, 2], [4, 2], [6, 2], [8, 8]], [[0, 4], [4, 4], [8, 2], [10, 2], [12, 4]], [[0, 4], [4, 2], [6, 4], [10, 2], [12, 4]], [[0, 6], [6, 2], [8, 8]]],
+  C: [[[0, 2], [2, 2], [4, 4], [8, 2], [10, 2], [12, 4]], [[0, 6], [6, 6], [12, 4]], [[0, 4], [4, 2], [6, 2], [8, 2], [10, 2], [12, 4]], [[0, 8], [8, 8]]],
+  S: [[[0, 2], [2, 2], [4, 4], [8, 2], [10, 2], [12, 4]], [[0, 4], [4, 2], [6, 2], [8, 4], [12, 4]], [[0, 2], [2, 2], [4, 2], [6, 2], [8, 4], [12, 4]], [[0, 6], [6, 2], [8, 4], [12, 4]]],
+  END: [[[0, 4], [4, 4], [8, 8]], [[0, 16]], [[0, 16]]],
+} : {
   A: [[[0, 6], [6, 2], [8, 8]], [[2, 2], [4, 4], [10, 6]], [[0, 4], [6, 2], [8, 4], [12, 4]], [[0, 10], [12, 4]]],
   B: [[[0, 2], [2, 2], [4, 4], [8, 4], [12, 4]], [[0, 6], [6, 2], [8, 8]], [[2, 2], [4, 2], [6, 2], [8, 6], [14, 2]], [[0, 4], [4, 4], [8, 8]]],
   C: [[[0, 2], [2, 2], [4, 2], [6, 2], [8, 4], [12, 4]], [[0, 4], [6, 2], [8, 2], [10, 2], [12, 4]], [[2, 2], [4, 2], [6, 4], [10, 2], [12, 4]], [[0, 6], [6, 2], [8, 8]]],
@@ -251,7 +304,7 @@ const RHY = {
   END: [[[0, 4], [4, 4], [8, 8]], [[0, 16]], [[0, 16]]],
 };
 // 音域の中心(MIDI)。B は上がっていく、サビが一番高い
-const CENTER = (m) => { const b = BARS[m]; if (b.part === 'A') return 66; if (b.part === 'B') return 67 + (m - 17) * 0.3; if (b.part === 'C') return 70; if (b.part === 'S') return 74; return 69; };
+const CENTER = (m) => ({ kawari: 0, jazz: 1, chip: 2 })[SONG] + (() => { const b = BARS[m]; if (b.part === 'A') return 66; if (b.part === 'B') return 67 + (m - 17) * 0.3; if (b.part === 'C') return 70; if (b.part === 'S') return 74; return 69; })();
 const A_MINOR = [9, 11, 0, 2, 4, 5, 7]; // イ短調の自然短音階(12 音の名前)
 // 和音に合わせて音階を変える:音階に無い和音の音(E7 の G#、Bb の B♭、A7 の C# など)を入れ、その半音隣の和音でない音を外す
 function scaleFor(chord) {
@@ -323,6 +376,8 @@ const hat = (buf, nz, t0, g, decay = 90) => { const i0 = at(t0); let prev = 0; f
 
 // ---------- 低音と太鼓(2 つの番で同じ。版 0.0.4 の N-15)----------
 function renderRhythm(m, dry, send, rd) {
+  if (SONG === 'jazz') return rhythmJazz(m, dry, send, rd);
+  if (SONG === 'chip') return rhythmChip(m, dry, send, rd);
   const nz = rngFor(m, 4);
   if (m === 0) { // カウント:4 つのキックとハイハット
     for (let k = 0; k < 4; k++) { kick(dry, k * BEAT, 0.5, { click: 0.2 }); hat(dry, nz, k * BEAT, 0.14, 50); hit(m, 'kick', k * BEAT); }
@@ -358,11 +413,12 @@ function renderRhythm(m, dry, send, rd) {
 }
 
 // やまびこ(部屋の響きの代わり):3/4 拍の遅れ、帰り 0.3。dry と send を buf へ混ぜる
+const [ECHO_FB, ECHO_WET] = { kawari: [0.3, 0.35], jazz: [0.25, 0.25], chip: [0.2, 0.25] }[SONG]; // jazz・chip はすっきり
 function mixOut(buf, dry, send) {
   const D = at(BEAT * 0.75);
   const wet = new Float32Array(buf.length);
-  for (let i = 0; i < buf.length; i++) { const back = i >= D ? wet[i - D] : 0; wet[i] = send[i] + back * 0.3; }
-  for (let i = 0; i < buf.length; i++) buf[i] += dry[i] + send[i] * 0.6 + (i >= D ? wet[i - D] * 0.35 : 0);
+  for (let i = 0; i < buf.length; i++) { const back = i >= D ? wet[i - D] : 0; wet[i] = send[i] + back * ECHO_FB; }
+  for (let i = 0; i < buf.length; i++) buf[i] += dry[i] + send[i] * 0.6 + (i >= D ? wet[i - D] * ECHO_WET : 0);
 }
 
 // ---------- 敵の番の小節(シンセ)----------
@@ -373,6 +429,7 @@ function renderEnemy(m, buf) {
   const dry = new Float32Array(buf.length), send = new Float32Array(buf.length);
   const rd = rngFor(m, 9); // 溜めの乱数
   renderRhythm(m, dry, send, rd);
+  if (SONG !== 'kawari') { (SONG === 'jazz' ? upperJazz : upperChip)(m, dry, send, rd); mixOut(buf, dry, send); return; }
   {
     const pad = new Float32Array(buf.length), f = svf(), dp = m === 48 ? 0 : layOf(rd); // のばした和音の頭を溜める(貯めは拍のまま)
     for (const n of padVoicing(chord)) for (const det of [-0.08, 0.08]) addVoice(pad, dp, BAR, mtof(n + det), saw, ADSR(0.08, 0.3, 0.8, BAR - 0.1, 0.1), 0.03);
@@ -394,15 +451,128 @@ function renderEnemy(m, buf) {
   mixOut(buf, dry, send);
 }
 
+// =====================================================================
+// jazz(見本 A:明るめのジャズ)と chip(見本 C:8 ビット寄り)の音(版 0.0.8、見本 versions/0.0.8/song_samples/ の音色のまま)
+// 拍のまま = キック・スネア(ブラシ)・拍の頭のライド・シンバル・刻みの飾り。跳ねだけ = ハイハットとライドの裏。跳ね + 溜め = 和音・アルペジオ・旋律、ベースは溜めの半分
+// 旋律の 1 音の頭と長さ
+const noteOnDur = (rd, step, len) => { const on = sw(step * BEAT / 4) + layOf(rd); return [on, Math.max(0.06, sw((step + len) * BEAT / 4) - on)]; };
+const addSample = (buf, smp, t0, g) => { const i0 = at(t0); for (let i = 0; i < smp.length && i0 + i < buf.length; i++) buf[i0 + i] += smp[i] * g; };
+let RIDE = null; // ライドの 1 打(1 秒)
+function ride() {
+  if (RIDE) return RIDE;
+  const n = at(1.0), out = new Float32Array(n), nz = rngFor(999, 9);
+  const parts = [[3150, 1], [4220, 0.8], [5310, 0.6], [6470, 0.5], [7630, 0.35], [8340, 0.25]], phs = parts.map(() => nz());
+  let prev = 0, hp = 0;
+  for (let i = 0; i < n; i++) {
+    const t = i / SR; let v = 0; parts.forEach(([f, g], k) => { v += Math.sin(TAU * (f * t + phs[k])) * g; });
+    const w = nz() * 2 - 1; hp = 0.6 * (hp + w - prev); prev = w;
+    out[i] = (v * 0.12 * Math.exp(-t * 4) + hp * 0.45 * Math.exp(-t * 9)) * Math.min(1, t * 2000);
+  }
+  return (RIDE = out);
+}
+function epiano(buf, t0, dur, note, g, bright = 1.5) {
+  const fc = mtof(note), i0 = at(t0), n = Math.min(buf.length - i0, at(dur + 0.25)); let pc = 0;
+  for (let i = 0; i < n; i++) {
+    const t = i / SR, idx = bright * Math.exp(-t * 5) + 0.25, amp = Math.min(1, t / 0.004) * Math.exp(-t * 1.4) * (t < dur ? 1 : Math.max(0, 1 - (t - dur) / 0.25));
+    buf[i0 + i] += Math.sin(TAU * pc + idx * Math.sin(TAU * pc)) * amp * g + Math.sin(TAU * pc * 7) * Math.exp(-t * 40) * 0.08 * g;
+    pc += fc / SR; if (pc >= 1) pc -= 1;
+  }
+}
+function vibes(buf, t0, dur, note, g) {
+  const f = mtof(note), i0 = at(t0), n = Math.min(buf.length - i0, at(dur + 0.5)); let ph = 0;
+  for (let i = 0; i < n; i++) {
+    const t = i / SR, amp = Math.min(1, t / 0.003) * Math.exp(-t * 1.6) * (1 - 0.28 * (0.5 + 0.5 * Math.sin(TAU * 5 * t))) * (t < dur ? 1 : Math.max(0, 1 - (t - dur) / 0.5));
+    buf[i0 + i] += (Math.sin(TAU * ph) + 0.3 * Math.sin(TAU * ph * 4) * Math.exp(-t * 5)) * amp * g;
+    ph += f / SR; if (ph >= 1) ph -= 1;
+  }
+}
+const softKick = (buf, t0, g) => kick(buf, t0, g, { hi: 70, decay: 9, click: 0 });
+const voicingHi = (c) => voicing(c).map((n) => (n < 60 ? n + 12 : n)).sort((a, b) => a - b); // 60〜71 に寄せる
+const uprightOsc = (ph) => Math.sin(TAU * ph) + 0.5 * Math.sin(2 * TAU * ph) + 0.22 * Math.sin(3 * TAU * ph);
+function rhythmJazz(m, dry, send, rd) {
+  const nz = rngFor(m, 4), rb = rngFor(m, 3);
+  if (m === 0) { for (let k = 0; k < 4; k++) { hat(dry, nz, k * BEAT, 0.1, 70); addSample(dry, ride(), k * BEAT, k ? 0.24 : 0.32); hit(m, 'count', k * BEAT); } return; }
+  const { root: r0, iv } = CH[CHORDS[m]], low = (pc) => 40 + ((pc - 40 % 12 + 12) % 12), base = low(r0 % 12), next = low(CH[CHORDS[Math.min(LAST, m + 1)]].root % 12);
+  const bass = new Float32Array(dry.length), f = svf(), plucked = (len) => (t) => Math.min(1, t / 0.006) * Math.exp(-t * 2.2) * (t < len * 0.92 ? 1 : Math.max(0, 1 - (t - len * 0.92) / 0.04));
+  // ウォーキングのベース(4 分)。貯めは同じ音の 8 分の刻み(拍のまま)
+  if (m === 48) for (let k = 0; k < 8; k++) addVoice(bass, k * BEAT / 2, BEAT / 2, mtof(base + (k % 2 ? 12 : 0)), uprightOsc, plucked(BEAT / 2), 0.42);
+  else [base, base + iv[1], base + fifthOf(CHORDS[m]), next + (rb() < 0.5 ? -1 : 1)].forEach((n, k) => addVoice(bass, k * BEAT + layOf(rd) * 0.5, BEAT + 0.05, mtof(n > 58 ? n - 12 : n), uprightOsc, plucked(BEAT), 0.42));
+  for (let i = 0; i < bass.length; i++) dry[i] += f(bass[i], 1100, 0.5);
+  if (m === 48) { chargeDrums(m, dry, nz, (t, g) => softKick(dry, t, g), (t, g) => noiseHit(dry, nz, t, g, { fc: 6000, decay: 14, tone: 0.2 })); return; }
+  // 柔らかいキック 1・3(サビは 4 つ打ち)、ブラシ 2・4、足のハイハット 2・4、ライドの 4 分、ライドの裏の刻み(跳ねだけ)
+  for (const [k, g] of SABI(m) ? [[0, 0.6], [1, 0.4], [2, 0.5], [3, 0.4]] : [[0, 0.6], [2, 0.5]]) { softKick(dry, k * BEAT, g); hit(m, 'kick', k * BEAT); }
+  for (const k of [1, 3]) { noiseHit(dry, nz, k * BEAT, SABI(m) ? 0.27 : 0.22, { fc: 6000, decay: 12 }); hat(dry, nz, k * BEAT, 0.08, 70); hit(m, 'snare', k * BEAT); }
+  for (let k = 0; k < 4; k++) { addSample(dry, ride(), k * BEAT, k % 2 ? 0.27 : 0.23); hit(m, 'ride', k * BEAT); }
+  for (const k of SABI(m) ? [0.5, 1.5, 2.5, 3.5] : [0.5, 2.5]) addSample(dry, ride(), sw(k * BEAT), 0.15);
+  if (BARS[m].turnHead) { addSample(dry, ride(), 0, 0.3); noiseHit(dry, nz, 0, 0.1, { len: 1.0, decay: 4, fc: 8000 }); hit(m, 'cymbal', 0); }
+  for (const s of decoSlots(m)) { hat(dry, nz, s / SPB * BEAT, 0.12, 60); hit(m, 'deco', s / SPB * BEAT); }
+}
+// 貯めフェーズの太鼓(3 曲で同じ形):4 つのキック + スネアの連打(8 分 → 16 分で大きくなる)+ 上がる雑音。全部拍のまま
+function chargeDrums(m, dry, nz, k1, s1) {
+  for (let k = 0; k < 4; k++) { k1(k * BEAT, 0.55 + k * 0.05); hit(m, 'kick', k * BEAT); }
+  for (let k = 0; k < 4; k++) { s1(k * BEAT / 2, 0.14 + k * 0.02); hit(m, 'snare', k * BEAT / 2); }
+  for (let k = 0; k < 8; k++) { s1(2 * BEAT + k * BEAT / 4, 0.18 + k * 0.025); hit(m, 'snare', 2 * BEAT + k * BEAT / 4); }
+  const f = svf(); for (let i = 0; i < at(BAR); i++) { const t = i / SR; dry[i] += f(nz() * 2 - 1, 400 + 3500 * (t / BAR) ** 2, 0.3) * 0.12 * (t / BAR); }
+}
+// 敵の番の上の声:エレピの合いの手とビブラフォンの旋律。貯めはエレピの和音を 4 分で重ねて大きく
+function upperJazz(m, dry, send, rd) {
+  const voi = voicingHi(CHORDS[m]), rc = rngFor(m, 5);
+  if (m === 48) { for (let k = 0; k < 4; k++) for (const n of voi) epiano(dry, k * BEAT, BEAT * 0.9, n + (k === 3 ? 12 : 0), 0.04 + k * 0.012); return; }
+  const COMP = [[[0, 1.2], [2.5, 1]], [[1.5, 0.8], [3, 0.9]], [[0.5, 1], [2, 0.6], [3.5, 0.5]]];
+  for (const [pos, len] of COMP[Math.floor(rc() * COMP.length)]) { const t0 = sw(pos * BEAT) + layOf(rd); voi.forEach((n, k) => epiano(dry, t0 + k * 0.006, len * BEAT, n, 0.06)); }
+  for (const { step, len, note } of MELODY[m]) { const [on, d] = noteOnDur(rd, step, len); vibes(dry, on, d, note, 0.21); }
+}
+function endJazz(m, dry, send) {
+  for (const n of voicingHi('Am9')) epiano(send, 0, END_TAIL - 0.4, n, 0.07, 1.4);
+  addVoice(dry, 0, END_TAIL, mtof(45), (ph) => Math.sin(TAU * ph) + 0.45 * Math.sin(2 * TAU * ph), (t) => Math.min(1, t / 0.006) * Math.exp(-t * 1.3), 0.45);
+  softKick(dry, 0, 0.6); addSample(dry, ride(), 0, 0.4); vibes(dry, 0, 1.5, 76, 0.18);
+}
+// ---------- chip ----------
+const tri4 = (ph) => Math.round((ph < 0.5 ? 4 * ph - 1 : 3 - 4 * ph) * 7.5) / 7.5; // 4 ビットの三角波
+const lfsrShort = () => { let s = 1; return () => { const bit = (s ^ (s >> 6)) & 1; s = (s >> 1) | (bit << 14); return s & 1 ? 1 : -1; }; };
+const chipNoise = (buf, nz, t0, g, decay, len) => { const i0 = at(t0); for (let i = 0; i < at(len) && i0 + i < buf.length; i++) buf[i0 + i] += nz() * q16(Math.exp(-i / SR * decay)) * g; };
+const chipKick = (buf, t0, g) => { const i0 = at(t0); for (let i = 0; i < at(0.14) && i0 + i < buf.length; i++) { const t = i / SR; buf[i0 + i] += tri4((t * (60 + 160 * Math.exp(-t * 35))) % 1) * q16(Math.exp(-t * 18)) * g; } };
+function rhythmChip(m, dry, send, rd) {
+  const nL = lfsr(), nS = lfsrShort();
+  if (m === 0) { for (let k = 0; k < 4; k++) { chipNoise(dry, nS, k * BEAT, k ? 0.16 : 0.22, 60, 0.05); hit(m, 'count', k * BEAT); } return; }
+  const broot = bassRoot(m) + 12;
+  // 三角波のベース:8 分で根・オクターブ・5 度(貯めは 16 分の刻み、拍のまま)
+  if (m === 48) for (let k = 0; k < 16; k++) addVoice(dry, k * BEAT / 4, BEAT / 4 - 0.01, mtof(broot + (k % 4 ? 12 : 0)), tri4, () => 1, 0.3);
+  else [0, 12, 7, 12, 0, 12, 7, 10].forEach((d, k) => addVoice(dry, sw(k * BEAT / 2) + layOf(rd) * 0.5, len8(k) - 0.02, mtof(broot + d), tri4, () => 1, 0.3));
+  if (m === 48) { chargeDrums(m, dry, rngFor(m, 4), (t, g) => chipKick(dry, t, g), (t, g) => chipNoise(dry, nL, t, g * 0.8, 20, 0.16)); return; }
+  // 雑音の太鼓:キック 1・3 拍と 2½ 拍(サビは 4 つ打ち + 2½ 拍)、スネア 2・4 拍、8 分のハイハット(跳ねだけ)
+  for (const k of SABI(m) ? [0, 1, 2, 2.5, 3] : [0, 2, 2.5]) { chipKick(dry, k * BEAT, 0.6); hit(m, 'kick', k * BEAT); }
+  for (const k of [1, 3]) { chipNoise(dry, nL, k * BEAT, 0.2, 20, 0.16); hit(m, 'snare', k * BEAT); }
+  for (let k = 0; k < 8; k++) chipNoise(dry, nS, sw(k * BEAT / 2), k % 2 ? 0.07 : 0.1, 60, 0.05);
+  if (BARS[m].turnHead) { chipNoise(dry, nL, 0, 0.14, 8, 0.4); hit(m, 'cymbal', 0); }
+  for (const s of decoSlots(m)) { chipNoise(dry, nS, s / SPB * BEAT, 0.12, 60, 0.05); hit(m, 'deco', s / SPB * BEAT); }
+}
+// 敵の番の上の声:16 分の速いアルペジオ(12.5 %)と、25 % の矩形波の旋律(ビブラート、小さなやまびこ)。貯めは上がっていくアルペジオ(拍のまま)
+function upperChip(m, dry, send, rd) {
+  const tri3 = triad(CHORDS[m]), ar = [...tri3, tri3[0] + 12].map((n) => n + 12);
+  if (m === 48) { for (let k = 0; k < 16; k++) addVoice(dry, k * BEAT / 4, BEAT / 4, mtof(ar[k % 4] + (k >= 8 ? 12 : 0)), pulse(0.125), (t) => q16(Math.exp(-t * 8)), 0.04 + k * 0.003); return; }
+  for (let k = 0; k < 16; k++) { const a = sw(k * BEAT / 4), dur = sw((k + 1) * BEAT / 4) - a; addVoice(dry, a + layOf(rd), dur, mtof(ar[k % 4]), pulse(0.125), (t) => q16(Math.exp(-t * 12)), 0.035); }
+  for (const { step, len, note } of MELODY[m]) {
+    const [on, d] = noteOnDur(rd, step, len), v = new Float32Array(dry.length), env = ADSR(0.005, 0.12, 0.65, d * 0.9, 0.05);
+    addVoice(v, on, d + 0.05, mtof(note), pulse(0.25), (t) => q16(env(t)), 0.14, 0.006);
+    for (let i = 0; i < v.length; i++) { dry[i] += v[i]; send[i] += v[i] * 0.3; }
+  }
+}
+function endChip(m, dry, send) {
+  for (const n of [...triad('Am'), CH.Am.root + 10]) addVoice(dry, 0, END_TAIL - 0.3, mtof(n + 12), pulse(0.25), (t) => q16(Math.exp(-t * 1.5)), 0.08);
+  addVoice(dry, 0, END_TAIL - 0.3, mtof(bassRoot(m) + 12), tri4, (t) => Math.exp(-t * 1.2), 0.3);
+  chipKick(dry, 0, 0.7); chipNoise(dry, lfsr(), 0, 0.2, 20, 0.16);
+}
+
 // ---------- 8 ビットの小節(こちらの番・カウント・終わり)----------
 function render8bit(m, buf) {
   const b = BARS[m], chord = CHORDS[m];
-  const duty = b.part === 'C' ? 0.125 : b.part === 'B' || b.part === 'S' ? 0.25 : 0.5;
+  const duty = SONG === 'jazz' ? 0.25 : SONG === 'chip' ? 0.125 : b.part === 'C' ? 0.125 : b.part === 'B' || b.part === 'S' ? 0.25 : 0.5;
   const step16 = BEAT / 4;
   const quantEnv = (env) => (t) => q16(env(t));
   const dry = new Float32Array(buf.length), send = new Float32Array(buf.length);
   const rd = rngFor(m, 9); // 溜めの乱数
-  if (m === 0) { // カウント:4 つ打ちの 8 ビットの雑音 + キックとハイハット
+  if (m === 0) { // カウント:4 つ打ちの 8 ビットの雑音 + キックとハイハット(jazz はライド、chip は雑音の太鼓)
     const noise = lfsr();
     for (let k = 0; k < 4; k++) { const e = quantEnv((t) => Math.exp(-t * 22)); const i0 = at(k * BEAT); for (let i = 0; i < at(0.15); i++) dry[i0 + i] += noise() * e(i / SR) * (k === 0 ? 0.3 : 0.2); }
     renderRhythm(m, dry, send, rd);
@@ -410,6 +580,7 @@ function render8bit(m, buf) {
     return;
   }
   const tri3 = triad(chord);
+  if (m === LAST && SONG !== 'kawari') { (SONG === 'jazz' ? endJazz : endChip)(m, dry, send); hit(m, 'end', 0); mixOut(buf, dry, send); return; }
   if (m === LAST) { // 締めの 1 打:Am9 の和音(矩形波の上の声 + のこぎり波の和音)+ ベースの A・キック・シンバル。尾は長め
     const nz = rngFor(m, 4);
     for (const n of [...tri3, CH.Am9.root + 10, CH.Am9.root + 14]) addVoice(dry, 0, END_TAIL, mtof(n + 12), pulse(0.25), quantEnv((t) => Math.exp(-t * 1.6)), 0.09);
@@ -437,6 +608,8 @@ function render8bit(m, buf) {
   mixOut(buf, dry, send);
 }
 
+// 曲の大きさの倍率。平均の大きさ(--check の RMS)を kawari に近づける。chip は音が明るく大きく聞こえるので、少し小さいままにする
+const LEVEL = { kawari: 1, jazz: 1, chip: 1.1 }[SONG];
 if (process.argv.includes('--wav')) {
   let total = 0, peak = 0;
   for (let m = 0; m <= LAST; m++) {
@@ -447,7 +620,7 @@ if (process.argv.includes('--wav')) {
     const fade = at(0.08);
     for (let i = 0; i < buf.length; i++) {
       let v = buf[i] * (i > buf.length - fade ? (buf.length - i) / fade : 1);
-      v = 0.92 * Math.tanh(v * 0.95);
+      v = 0.92 * Math.tanh(v * 0.95 * LEVEL);
       buf[i] = v;
       peak = Math.max(peak, Math.abs(v));
     }
@@ -473,7 +646,7 @@ function writeWav(path, samples) {
 if (process.argv.includes('--check')) {
   const { readFileSync, statSync } = await import('node:fs');
   const { parseBMS } = await import(new URL('../src/bms.js', import.meta.url));
-  const chart = parseBMS(readFileSync(join(outDir, 'kawari.bms'), 'utf8'));
+  const chart = parseBMS(readFileSync(join(outDir, `${NAME}.bms`), 'utf8'));
   let total = 0, peak = 0, clip = 0, maxHeadDiff = 0, maxOnset = 0, bad = [], endSec = 0;
   const rows = [];
   for (let m = 0; m <= LAST; m++) {
@@ -491,7 +664,7 @@ if (process.argv.includes('--check')) {
     peak = Math.max(peak, pk);
     const len = n / SR; endSec = Math.max(endSec, e.time + len);
     if (m !== LAST && len > BAR + TAIL + 1e-3) bad.push(`${name} の長さ ${len.toFixed(3)} 秒(1 小節 + 0.3 秒まで)`);
-    rows.push({ m, style: styleOf(m), bright: Math.sqrt(dsum / Math.max(1e-12, sum)), low: Math.sqrt(lsum / at(BAR)) });
+    rows.push({ m, style: styleOf(m), bright: Math.sqrt(dsum / Math.max(1e-12, sum)), low: Math.sqrt(lsum / at(BAR)), sum: m !== 0 && m !== LAST ? sum : 0 });
   }
   // 明るさの境目:2 つの曲調の値の間(敵の番の最大と、こちらの番の最小)。版 0.0.4(N-15)から低音・太鼓が同じ音色なので重なってよい(記録だけ)
   const jz = rows.filter((r) => r.style === 'synth').map((r) => r.bright), b8 = rows.filter((r) => r.style === '8bit' && r.m !== 0 && r.m !== LAST).map((r) => r.bright);
@@ -505,6 +678,7 @@ if (process.argv.includes('--check')) {
   console.log(`| 小節の頭のずれ(BMS の ch01 の時刻 − 小節 × ${BAR.toFixed(4)} 秒) | 最大 ${(maxHeadDiff * 1000).toFixed(3)} ms |`);
   console.log(`| WAV の最初の音(0.02 を超える所)までの時間 | 最大 ${(maxOnset * 1000).toFixed(1)} ms(0 小節目はカウント、ほかはキック・ベース) |`);
   console.log(`| 最大値 | ${(peak * 32768).toFixed(0)} / 32767(${(20 * Math.log10(peak)).toFixed(2)} dBFS)・割れたサンプル ${clip} |`);
+  console.log(`| 平均の大きさ(RMS、1〜82 小節) | ${(10 * Math.log10(rows.reduce((a, r) => a + r.sum, 0) / ((LAST - 1) * at(BAR)))).toFixed(2)} dBFS |`);
   console.log(`| 全部の大きさ | ${(total / 1048576).toFixed(2)} MB(${LAST + 1} 本) |`);
   console.log(`| 明るさ(シンセ = 敵の番) | ${Math.min(...jz).toFixed(3)}〜${Math.max(...jz).toFixed(3)} |`);
   console.log(`| 明るさ(8 ビット = こちらの番。0・83 を除く) | ${Math.min(...b8).toFixed(3)}〜${Math.max(...b8).toFixed(3)} |`);
@@ -536,4 +710,4 @@ if (process.argv.includes('--check')) {
   process.exitCode = bad.length || wrong.length || clip || hitNG ? 1 : 0;
 }
 
-console.log(`wrote kawari.bms (${events.length} events)・attacks.json to ${outDir}。番 ${TURN_STARTS.length} 回(敵 ${TURN_STARTS.filter((t) => t.kind === 'E').length}・こちら ${TURN_STARTS.filter((t) => t.kind === 'P').length})`);
+console.log(`wrote ${NAME}.bms (${events.length} events)・attacks.json to ${outDir}。番 ${TURN_STARTS.length} 回(敵 ${TURN_STARTS.filter((t) => t.kind === 'E').length}・こちら ${TURN_STARTS.filter((t) => t.kind === 'P').length})`);

@@ -1,12 +1,14 @@
 // 曲ごとのボットの確かめ(版 0.0.2、作業 V002-4。設計書 work/V002-design.md の 6 章)
-//   node tools/song-qa.mjs <曲>            … 6.3 の表の行を全部(kawari で 10 分ほど。背景で流す)
-//   node tools/song-qa.mjs <曲> --quick    … seed を減らして先に数件だけ(落ち方を見る。quality.md「テストの流し方」1)
+//   node tools/song-qa.mjs <曲>-<BPM>      … 6.3 の表の行を全部(例 kawari-140。test も可。曲の名前だけは速さがランダムなので止める)
+// NG が 1 つでもあれば 1 で終わる(版 0.0.8、N-8)。曲は組の名前でもよい(例 jazz-140。サビの区切りは速さの尾 -140 を除いた名前で引く)
+//   node tools/song-qa.mjs <曲>-<BPM> --quick … seed を減らして先に数件だけ(落ち方を見る。quality.md「テストの流し方」1)
 // tools/qa/harness.mjs を読むだけで使う(書き換えない)。?song=<曲>&mute=1 で本物の src/main.js を動かし、
 // ボス HP は songs/<曲>/attacks.json から読む。行の中身は tools/qa/cr-check.mjs・c1-check.mjs の行を写した物(決め方は D239・D242〜D246)
 import { readFileSync } from 'node:fs';
 import { createHarness } from './qa/harness.mjs';
 
 const song = process.argv[2] || 'test';
+if (['kawari', 'jazz', 'chip'].includes(song)) { console.error(`曲は <曲>-<BPM> で書く(例 ${song}-140)。${song} だけでは速さがランダムになり、HP と合わない`); process.exit(1); }
 const quick = process.argv.includes('--quick');
 const t0 = Date.now();
 const boss = JSON.parse(readFileSync(new URL(`../songs/${song}/attacks.json`, import.meta.url), 'utf8')).boss;
@@ -24,8 +26,8 @@ const row = (a, b, c, d) => { rows.push([a, b, c, d]); console.log(`| ${a} | ${b
 const time = () => `${((Date.now() - t0) / 1000).toFixed(0)} 秒`;
 
 // サビの区切り:test は チャンス区間(cr-check と同じ)。kawari はチャンス区間が A・B メロにもある(15〜16・31〜32)ので、小節で決める(設計書 5.3:サビ 49〜80)
-const SABI_BARS = { kawari: [49, 81] };
-const secs = SABI_BARS[song] ? [{ startTime: tm.beatToTime(chart.measureStart[SABI_BARS[song][0]]), endTime: tm.beatToTime(chart.measureStart[SABI_BARS[song][1]]) }] : (chart.sections || []);
+const SABI_BARS = { kawari: [49, 81], jazz: [49, 81], chip: [49, 81] }, sabi = SABI_BARS[song.replace(/-\d+$/, '')];
+const secs = sabi ? [{ startTime: tm.beatToTime(chart.measureStart[sabi[0]]), endTime: tm.beatToTime(chart.measureStart[sabi[1]]) }] : (chart.sections || []);
 const inSec = (t) => secs.some((s) => t >= s.startTime - 1e-6 && t < s.endTime);
 const turns = chart.turns || [];
 const songEnd = (() => { M.reset?.(); return M.S?.songEnd ?? chart.endTime; })();
@@ -46,7 +48,9 @@ row('正確 σ20(動かない)のカウンター', '押さない 0', `大成功 
 M.applyDifficulty('easy');
 const nvE = S16.map((seed) => M.runNovice({ seed, diff: 'easy', react: 0.6 }));
 const ndE = avg(nvE, (x) => x.dmg), killE = nvE.filter((x) => x.killAt != null).length;
-row('ボス HP Easy = 初心者 × 0.9・倒す数(D242・D244)', `${boss.hpEasy} と 2 % 以内・12 / 16 以上`, `初心者 ${Math.round(ndE)} × 0.9 = ${Math.round(ndE * 0.9)}(差 ${pct((ndE * 0.9 - boss.hpEasy) / boss.hpEasy)})・倒す ${killE} / ${S16.length}`, Math.abs(ndE * 0.9 - boss.hpEasy) / boss.hpEasy < 0.02 && killE >= Math.ceil(S16.length * 0.75));
+// 版 0.0.8:初心者ボットは 16 の種とも同じ所を動くので、被弾が全員 0 回か全員 1 回のどちらかになり、0 回だとコンボが続いて値が約 25 % 跳ねる。人が強くなるわけではないので、
+// HP は被弾 1 回の値で決め(設計書 0.0.8 の 1.4)、この行は「決め方の値より高すぎない、かつ倒せる」だけを見る
+row('ボス HP Easy ≤ 初心者 × 0.9 の 1.02 倍・倒す数(D242・D244、版 0.0.8)', `${boss.hpEasy} が 1.02 倍以下・12 / 16 以上`, `初心者 ${Math.round(ndE)} × 0.9 = ${Math.round(ndE * 0.9)}(差 ${pct((ndE * 0.9 - boss.hpEasy) / boss.hpEasy)})・倒す ${killE} / ${S16.length}`, boss.hpEasy <= ndE * 0.9 * 1.02 && killE >= Math.ceil(S16.length * 0.75));
 // Easy の HP を 12 / 16 で倒せるよう下げる時の候補(決め方の「届かなければ 12 回になるまで下げる」)
 const dsE = nvE.map((x) => Math.round(x.dmg)).sort((a, b) => a - b);
 
@@ -112,6 +116,8 @@ const compare = (seed, sigma) => {
 }
 
 // ---------- 記録の行 ----------
+const hurts = (xs) => { const c = {}; for (const x of xs) c[x.hurt] = (c[x.hurt] || 0) + 1; return Object.entries(c).map(([k, n]) => `${k} 回 × ${n}`).join('・'); };
+row('初心者ボットの被弾の回数(Easy・VeryEasy、種ごと)', '記録', `${hurts(nvE)} / ${hurts(nvV)}`, null);
 const mpM = Math.max(...mk.map((k) => A[k].mp));
 row('最初の貯めフェーズに入る時の MP(正確・刻み・連打・何もしない。ボーナスを使う。版の管理の決め:新しい曲では記録だけ)', '記録', `${A.exactB.mp.toFixed(1)}・${A.beatB.mp.toFixed(1)}・${mpM.toFixed(1)}・${A.idle.mp.toFixed(1)}(貯めの始まり ${(M.reset(), M.S?.charges?.[0]?.startTime ?? NaN).toFixed(1)} 秒)`, null);
 const kE = ex.filter((x) => x.killAt != null).map((x) => x.killAt), kN = nvE.filter((x) => x.killAt != null).map((x) => x.killAt), kV = nvV.filter((x) => x.killAt != null).map((x) => x.killAt);
@@ -119,4 +125,4 @@ const kill = (ks) => (ks.length ? `${avg(ks, (x) => x).toFixed(1)} 秒(${pct(avg
 row('倒した時刻と曲の長さの割合(正確 σ20 Normal・初心者 Easy・初心者 VeryEasy)', '記録', `${kill(kE)}・${kill(kN)}・${kill(kV)}(曲 ${songEnd.toFixed(1)} 秒)`, null);
 const ngs = rows.filter((r) => r[3] === false).length;
 console.log(`\nNG ${ngs} 件(${time()})`);
-globalThis.__qaRestoreConsole?.(); process.exit(0);
+globalThis.__qaRestoreConsole?.(); process.exit(ngs ? 1 : 0);

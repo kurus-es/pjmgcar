@@ -1,6 +1,6 @@
 // モックの調整値。仕様は docs/spec/combat.md(9 章に一覧)。「仮」の値は触って調整してよい。
 // 画面に出す版の番号(N-20、設計書 2 章)。版を上げる時はこの 1 行だけを替える
-export const GAME_VERSION = '0.0.7';
+export const GAME_VERSION = '0.0.8';
 export const CONFIG = {
   // 判定オフセット(ms)。正の値 = 入力を「遅れて押しがち」とみなして早めに補正する
   // ゲーム中に [ / ] で ±5ms 調整でき、localStorage に保存される
@@ -63,6 +63,11 @@ export const CONFIG = {
   stockNoteBonus: 1.5, // 連打区域の中でノーツに合わせた時の倍率
   stockOffCoef: 0.5, // 区域の外のストックの攻撃 = 基礎 × これ × 倍率 × 区間(D213 で 0.3、D219 で 0.5 に戻した)
   zoneScale: 0.35,
+  // N-33・N-34(版 0.0.8、設計書 2 章。決まり D91・D205 を替える):ノーツの外の押しでも、ストックか MP が残ればコンボを切らない。
+  //  ストック ≥ 1 → 1 使う、0 なら MP を offMpCost 使う。ダメージ = 基礎 × stockOffCoef × 区間(表示の倍率はかけない = × 1.0)。
+  //  両方 0 なら前のとおり切れる。ボスの HP 0 の後は被弾も含めて切れない。?offkeep=off で前の決まり(D91・D205 のまま)
+  offKeep: true,
+  offMpCost: 4, // ストック 0 のときのノーツ外の押し 1 回の MP(アビリティの費用 40 の 1/10、仮。曲と譜面がボットで見る)
   // 版 0.0.4 の大きさ(V004-design 1 章)。絵だけ大きくする(当たり・BOSS_R・playerRadius は変えない)
   bossScale: 2.0, // ボスの絵の倍率(?boss=1.0〜2.2、N-12。版 0.0.6 で 1.6 → 2.0、N-24)
   meScale: 1.4, // 自キャラの絵の倍率(?me=1.0〜2.0、N-13)
@@ -145,8 +150,10 @@ export const KEYS = {
   offsetDown: ['BracketLeft'],
   offsetUp: ['BracketRight'],
   mute: ['KeyM'], // 音の入 / 切(?mute=1 と同じ)
-  diffPrev: ['ArrowLeft', 'KeyA'], // タイトルで難易度を選ぶ(ほかの画面では何もしない。移動の役とは別に送る)
-  diffNext: ['ArrowRight', 'KeyD'],
+  songPrev: ['ArrowLeft', 'KeyA'], // タイトルで曲を選ぶ(版 0.0.8。ほかの画面では何もしない。移動の役とは別に送る)
+  songNext: ['ArrowRight', 'KeyD'],
+  diffPrev: ['ArrowUp', 'KeyW'], // タイトルで難易度を選ぶ
+  diffNext: ['ArrowDown', 'KeyS'],
 };
 BINDINGS.keyboard = KEYS;
 
@@ -228,6 +235,7 @@ export function applyUrlParams() {
   if ((q.get('green') || '').toLowerCase() === 'off') CONFIG.greenNotes = false; // ?green=off:敵の番の緑も消す(案 A を試す)
   CONFIG.mute = q.get('mute') === '1'; // ?mute=1:全体の音量を 0(タイミング・判定は普段どおり。自動の確かめはこれで)
   applyV004Params(q);
+  if ((q.get('offkeep') || '').trim().toLowerCase() === 'off') CONFIG.offKeep = false; // ?offkeep=off:前の決まり(0.0.7 と同じ。版 0.0.8 設計書 2.1)
   if (q.get('mpbeat') === '0') { CONFIG.mpPerBeat = 0; CONFIG.mpPerGood = 0; CONFIG.mpPerAccent = 0; CONFIG.mpPerOff = 0; }
 }
 

@@ -305,7 +305,10 @@ function newState() {
     prevAttackAt: -999, // 直前の攻撃の入力の時刻(連打のノーツ外か見る用)
     prevAttackWasOff: false, prevOffAt: -999, // 直前の攻撃の入力がノーツ外だったか、直前のノーツ外の時刻
     bonusNotes, releaseNotes, charges, sections, attacks,
-    charging: null, // { start, kind: 'normal' | 'phase', phase, shakeAt }
+    charging: null, // { start, kind: 'normal' | 'phase' | 'bonus', phase, slot, shakeAt, ahead = 頭が来たら替わる物, seen = 早押しの待ちで貯めを見せ始めた時刻 }
+    abilWait: null, // 早押しの待ち { start, ahead = { kind, at, phase | slot }, shakeAt }(版 0.0.9、N-43)。charging と別:自動取りは頭が来てから
+    abilBlockAt: -999, // 敵の番で押せなかった時刻
+    moveMissAt: -999, // 移動の側のタップが合わなかった時刻(版 0.0.9、N-39)
     pausedAt: null, countdown: null,
     songEnd: computeSongEnd(),
     t: -CONFIG.leadIn, lastFrame: performance.now(),
@@ -864,7 +867,7 @@ function drawOffscreenCues(t, beat, pulse) {
   if (!over) for (const a of S.attacks) { if (!a.geo || a.done || t < a.teleTime || a.def.shape === 'tankshadow') continue; const lp = labelPoint(a), q = toScr(lp.x, lp.y); if (near(q.x, q.y, 16)) { over = true; break; } }
   if (!over && MOBILE.on && input.showTouch()) {
     const F = MOBILE.field, s = MOBILE.s, cx = F.x + x * s, cy = F.y + y * s, L = input.layout(), sr = size * 0.6 * s; // 画面の CSS px で比べる
-    if (Math.hypot(cx - L.ability.x, cy - L.ability.y) < L.ability.r + sr) over = true;
+    if (L.abilities.some((A) => Math.hypot(cx - A.x, cy - A.y) < A.r + sr)) over = true;
     if (cx > L.pause.x - sr && cx < L.pause.x + L.pause.s + sr && cy > L.pause.y - sr && cy < L.pause.y + L.pause.s + sr) over = true;
     if (input.joy && Math.hypot(cx - input.joy.ox, cy - input.joy.oy) < 60 + sr) over = true;
   }
@@ -1223,7 +1226,7 @@ function accuracyOf(st) {
 
 // ---------- 入力 ----------
 // キーボード(window の keydown / keyup)とタッチは src/input.js が「役」に変えて、ここに渡す(input.md)
-const input = new Input(canvas, onRole, () => phase === 'playing' || phase === 'countdown');
+const input = new Input(canvas, onRole, () => phase === 'playing' || phase === 'countdown', () => phase === 'playing');
 function adjustOffset(d) {
   CONFIG.offsetMs += d; saveOffset();
   if (S) S.offsetShownAt = performance.now();
@@ -1235,6 +1238,7 @@ function onRole(role, down, timeStamp, source, info) {
     if (role === 'attack' && phase === 'playing') inputQueue.push({ t: songTimeAt(timeStamp), order: 0.5, type: 'attackUp' }); // 長押しを離す
     return;
   }
+  if (role === 'moveTap') { if (phase === 'playing') inputQueue.push({ t: songTimeAt(timeStamp), order: 0, type: 'moveTap', ...info }); return; } // 移動の側の軽いタップ(離した時に、触れた時刻で届く)
   if (role === 'mute') { setMute(!CONFIG.mute); return; }
   if (role === 'tap') { onTap(info); return; }
   if (phase === 'loading') { if (retryBox && (role === 'confirm' || role === 'attack')) loadAgain(); return; }
@@ -1375,6 +1379,7 @@ function processInputs() {
   for (const inp of inputQueue) {
     if (inp.t < -CONFIG.windowBeat) continue; // リードイン中は無視(曲頭の拍の早押しだけは受ける)
     if (inp.type === 'attack') onAttack(inp.t);
+    else if (inp.type === 'moveTap') { const r = onAttack(inp.t, true); if (r && r.kind !== 'moveNone' && r.kind !== 'merged' && r.kind !== 'zoneEmpty') input.ripple(inp.x, inp.y); } // 波紋は叩きになった時だけ
     else if (inp.type === 'attackUp') onAttackUp(inp.t);
     else if (inp.type === 'up') onAbilityUp(inp.t);
     else onAbilityDown(inp.t);
@@ -1503,11 +1508,13 @@ function restGap(t) { return 0.5 * 60 / chart.tempo.bpmAt(Math.max(0, t)); }
 //  2. アクセント:±50 ms 以内かつ直前の拍外から accentLockMs より後なら、未使用でアクセント・使用済みで拍外。
 //     それ以外(外れた・禁止中)は一番近い刻みノートで判定し直す
 //     刻みノート:±100 ms 以内で未使用なら刻み、使用済みか窓の外なら拍外(ノーツ外)
-function judgeAttack(t) {
+// move = 移動の側のタップ(版 0.0.9、N-39):離してから届くので、右の叩きと順が前後する。ノーツを取れる時だけ叩きにし、取れなければ何も書き替えない
+function judgeAttack(t, move = false) {
+  if (move) { const no = moveTapNone(t); if (no) return no; }
   S.prevAttackAt = t;
   if (CONFIG.mergeMs > 0 && t - S.mergeFrom >= 0 && t - S.mergeFrom <= CONFIG.mergeMs / 1000 + EPS) { S.stats.merged++; return { kind: 'merged', d: t - S.mergeFrom }; }
   S.prevAttackWasOff = false; // ノーツ外なら下で true にする(まとめた入力は変えない)
-  S.mergeFrom = t;
+  S.mergeFrom = Math.max(S.mergeFrom, t); // 遅れて届いた移動の側のタップで前へ戻さない
   stockTick(t);
   const zone = inZone(t), zk = zone ? CONFIG.stockNoteBonus : 1; // 連打区域の中でノーツに合わせたら × 1.5(D208)
   // 区域の中は押すたびに min(A, 残り) を使い、攻撃力 = 1 発 × 使った数(D217)。残りは区域に入った時の N から(区域の中で増えた分は次へ)。0 なら何もしない
@@ -1522,6 +1529,11 @@ function judgeAttack(t) {
   // 目標:一番近いノーツ(同じ近さならアクセント)。使用済みなら、早押しの幅の先までの未使用のノーツを目標にする
   let tgtAcc = !!acc && Math.abs(acc.d) <= Math.abs(grid.d) + EPS;
   const tgt0 = tgtAcc ? acc.note : grid.note;
+  // 右の叩きに一番近いノーツを移動の側が取っていたら、そのノーツにつき 1 回だけ何もしない(二度押し・次のノーツの早取りにしない。次を探すより前)
+  if (!move && !zone) {
+    const nr = nearestAny(t, grid, acc);
+    if (nr?.note.byMove && !nr.note.shared && (nr.kind === 'green' ? Math.abs(nr.d) <= W + EPS : inWin(nr.d))) { nr.note.shared = true; return { kind: 'moveShare', d: nr.d }; }
+  }
   if (EW > W && tgt0 && tgt0.used) {
     const nx = nextUnusedNote(t, EW);
     if (nx) { if (nx.accent) { acc = { note: nx.note, d: nx.d }; tgtAcc = true; } else { grid = { note: nx.note, d: nx.d }; tgtAcc = false; } S.stats.earlyRetarget = (S.stats.earlyRetarget || 0) + 1; }
@@ -1531,7 +1543,7 @@ function judgeAttack(t) {
   if (gr && !gr.note.used && Math.abs(gr.d) <= W + EPS) {
     const dT = grid.note && !grid.note.used && inWin(grid.d) ? Math.abs(grid.d) : Infinity;
     const dA = acc && !acc.note.used && Math.abs(acc.d) <= WA + EPS ? Math.abs(acc.d) : Infinity;
-    if (Math.abs(gr.d) <= Math.min(dT, dA) + EPS) { const rg = judgeGreen(gr, t, zoneMul); zoneSpend(rg.dmg); rg.zoneK = zs ? zoneK : 0; return rg; } // 区域の中の緑は緑の倍率の 1 発 × 使った数
+    if (Math.abs(gr.d) <= Math.min(dT, dA) + EPS) { gr.note.byMove = move; const rg = judgeGreen(gr, t, zoneMul); zoneSpend(rg.dmg); rg.zoneK = zs ? zoneK : 0; return rg; } // 区域の中の緑は緑の倍率の 1 発 × 使った数
   }
   // 敵の番(D230 → D238):緑以外の押しはノーツ外に数えてコンボを切る(足元に OFF 休み)。ストックは使わず、ダメージ・ファンブル・MP の変化は無し。
   //  番の境目のカウンターなど、窓の中のこちらの番のノーツは今のまま
@@ -1556,15 +1568,15 @@ function judgeAttack(t) {
   };
   if (tgtAcc) {
     // 目標はアクセント位置
-    locked = CONFIG.accentLockMs > 0 && t - S.lastOffAt <= CONFIG.accentLockMs / 1000 + EPS;
+    locked = accentLockedAt(t);
     if (Math.abs(acc.d) <= WA + EPS && !locked) {
       if (acc.note.used) used = true;
       else {
-        acc.note.used = true; acc.note.usedAt = t;
+        acc.note.used = true; acc.note.usedAt = t; acc.note.byMove = move;
         const grade = gradeOf(acc.d); // ±50ms 以内なので PERFECT か GREAT
         const mp0 = S.mp; S.n++; bumpCombo(); S.groove++; addMp(CONFIG.mpPerAccent);
         S.stats.accents++; if (!zone) { S.stats.grades[grade]++; S.stats.devs.push(acc.d); } // 連打区域の中は精度に入れない(D212)
-        gainStock('hit'); // 右ノーツ +1(区域の中で増えた分は次の区域へ、D217)
+        gainHit(acc.note); // 右ノーツ +1(区域の中で増えた分は次の区域へ、D217)
         const dmg = dealDamage(CONFIG.baseDamage * CONFIG.gradeCoef[grade] * noteMult() * sec * zk * zoneMul, C.gold);
         if (zone) { S.stats.stock.zoneDmg += dmg; zoneSpend(dmg); }
         afterHit();
@@ -1575,10 +1587,10 @@ function judgeAttack(t) {
       // アクセントを 50〜100 ms(早い側は earlyGoodMs まで)外した、またはアクセント禁止中に 50 ms 以内:刻み(GOOD)。アクセント位置を使用済みに、n は増えずコンボは続く(D93・D97)
       if (acc.note.used) used = true;
       else {
-        acc.note.used = true; acc.note.usedAt = t;
+        acc.note.used = true; acc.note.usedAt = t; acc.note.byMove = move;
         bumpCombo(); S.groove++; addMp(CONFIG.mpPerGood);
         S.stats.beats++; if (!zone) { S.stats.grades.GOOD++; S.stats.devs.push(acc.d); }
-        gainStock('hit');
+        gainHit(acc.note);
         const dmg = dealDamage(CONFIG.baseDamage * CONFIG.gradeCoef.GOOD * noteMult() * sec * zk * zoneMul);
         if (zone) { S.stats.stock.zoneDmg += dmg; zoneSpend(dmg); }
         afterHit();
@@ -1590,14 +1602,14 @@ function judgeAttack(t) {
   if (!used && grid.note && inWin(grid.d)) {
     if (grid.note.used) used = true;
     else {
-      grid.note.used = true; grid.note.usedAt = t; // usedAt は表示用(押した輪が吸い込まれる)
+      grid.note.used = true; grid.note.usedAt = t; grid.note.byMove = move; // usedAt は表示用(押した輪が吸い込まれる)
       const grade = grid.d < -W - EPS ? 'GOOD' : gradeOf(grid.d); // 100 ms より早い早押しは GOOD
       bumpCombo(); S.groove++;
       // 敵の番の刻みは MP が少し多い(callresponse 2 章)
       const gain = grade === 'GOOD' ? CONFIG.mpPerGood : grid.note.turn === 'enemy' ? (grid.note.hold ? CONFIG.mpPerHoldPart : CONFIG.mpPerBeatEnemyTurn) : CONFIG.mpPerBeat, cap = CONFIG.mpBeatCap || CONFIG.mpMax;
       if (grid.note.hold) { S.holding = { note: grid.note, end: grid.note.hold.endTime, sec: inSection(grid.note.hold.endTime) ? CONFIG.sectionRate : 1 }; S.stats.hold.started++; } // 長押しの押し始め
       S.stats.beats++; if (!zone) { S.stats.grades[grade]++; S.stats.devs.push(grid.d); } // 連打区域の中は精度に入れない(D212)
-      gainStock('hit'); // 右ノーツ +1(長押しは押し始めで。区域の中で増えた分は次の区域へ、D217)
+      gainHit(grid.note); // 右ノーツ +1(長押しは押し始めで。区域の中で増えた分は次の区域へ、D217)
       if (grid.note.counter) {
         // カウンター(callresponse 3 章):その 1 撃は 基礎 × 5(大成功)/ × 2(成功)× 段階 × 倍率 × 区間。拍の強さはかけない。
         // 結果は押した時刻と着弾の時刻の遅い方で決める(MP も その時に)
@@ -1652,6 +1664,37 @@ function judgeAttack(t) {
   return { kind: 'off', double: used, d: grid.d, dmg, locked, m: S.m, inc: S.lastChain?.at === t ? S.lastChain.inc : 1, reason, rapid, fumble };
 }
 
+const accentLockedAt = (t) => CONFIG.accentLockMs > 0 && t - S.lastOffAt >= 0 && t - S.lastOffAt <= CONFIG.accentLockMs / 1000 + EPS; // 遅れて届いたタップには、後の外しの禁止をかけない
+// 見逃しの +1 がもう付いたノーツを遅れて取った時は、足さない(二重にしない)
+const gainHit = (n) => { if (!n.missCounted) gainStock('hit'); };
+// 刻み・アクセント・緑のうち一番近い物 { kind, note, d }(同じ近さなら 緑 → アクセント → 刻み)。使用済みかは見ない
+function nearestAny(t, grid = nearestTap(t), acc = nearestAccent(t)) {
+  let best = null; const gr = nearestGreen(t);
+  for (const [kind, x] of [['green', gr], ['accent', acc], ['grid', grid]]) if (x?.note && (!best || Math.abs(x.d) < Math.abs(best.d) - EPS)) best = { kind, note: x.note, d: x.d };
+  return best;
+}
+// 時刻 t の叩きで、その一番近いノーツを取れるか(連打区域の外)
+function canTake(t, x) {
+  if (!x || x.note.used || x.note.hold) return false;
+  const W = CONFIG.windowBeat, WA = CONFIG.windowAccent, EW = CONFIG.offBeatMode === 'notes' ? Math.max(W, (CONFIG.earlyGoodMs || 0) / 1000) : W, near = x.d >= -EW - EPS && x.d <= W + EPS;
+  if (x.kind === 'green') return Math.abs(x.d) <= W + EPS;
+  if (x.kind === 'grid') return near;
+  if (Math.abs(x.d) <= WA + EPS) return !accentLockedAt(t) || !!CONFIG.accentGoodMiss;
+  return !!CONFIG.accentGoodMiss && near && !enemyTurnAt(t); // 敵の番では、窓の外のアクセントはノーツ外になる(D230)
+}
+const MOVE_REST = 0.16; // 合わなかったタップの後、この秒は移動の側のタップを叩きにしない(でたらめな連打で得をしない)
+// 移動の側のタップが叩きにならない時の結果。叩きになるなら null
+function moveTapNone(t) {
+  if (Math.abs(t - S.mergeFrom) <= CONFIG.mergeMs / 1000 + EPS) return { kind: 'merged', d: t - S.mergeFrom }; // 右と同時(どちらが先でも 1 回)
+  const z = zoneAt(t);
+  if (z) return z.exited ? { kind: 'moveNone', d: NaN } : null; // 区域の中は右と同じ。区域を出た後に届いた物は何もしない
+  if (t - S.moveMissAt < MOVE_REST - EPS) { S.moveMissAt = Math.max(S.moveMissAt, t); return { kind: 'moveNone', d: NaN }; } // 捨てたタップでも延ばす(速い連打は通らない。間が空けばすぐ戻る)
+  const x = nearestAny(t);
+  if (canTake(t, x)) return null;
+  S.moveMissAt = Math.max(S.moveMissAt, t);
+  return { kind: 'moveNone', d: x?.d ?? NaN };
+}
+
 // 緑のノーツを押した:コンボ +1(n は増やさない・拍の強さはかけない)。結果は押した時刻と着弾の時刻の遅い方で決める(3 章と同じ)
 function judgeGreen(gr, t, k = 1) {
   const n = gr.note; n.used = true; n.usedAt = t;
@@ -1694,35 +1737,67 @@ function onAttackUp(t) {
 
 // アビリティの押し始め(combat 6 の貯めの状態の表)
 function abilityDown(t) {
-  if (S.charging) return { kind: 'ignored' };
+  if (S.charging || S.abilWait) return { kind: 'ignored' };
   const ph = chargeAt(t);
   if (ph && !ph.phaseShot) { S.charging = { start: t, kind: 'phase', phase: ph, shakeAt: -999 }; autoTakeUpTo(t); return { kind: 'phase' }; }
   // ボーナスの貯め(D189・D190):ボーナスノーツの押し始めの窓(刻みの窓)で押した。MP 0 でも押せる。フェーズの貯めより後に決める
   // 貯めになる時間は、押し始めの窓の前の端(−100 ms)から ◎ の 140 ms 前まで(D197。遅れて押してもボーナス)
   const bs = (S.bonusSlots || []).find((x) => !x.used && bonusPressable(x, t));
-  if (bs) { bs.used = true; S.charging = { start: t, kind: 'bonus', slot: bs, phase: null, shakeAt: -999 }; S.stats.bonus.pressed++; autoTakeUpTo(t); return { kind: 'bonus' }; }
-  if (enemyTurnAt(t)) { S.mpFailAt = t; S.stats.abilityBlocked = (S.stats.abilityBlocked || 0) + 1; return { kind: 'enemyTurn' }; } // 敵の番は始められない(MP バーが 0.3 秒光るだけ、D230)
-  if (S.mp >= CONFIG.abilityCost) { S.charging = { start: t, kind: 'normal', phase: null, shakeAt: -999 }; autoTakeUpTo(t); return { kind: 'normal' }; }
+  if (bs) { takeSlot(bs); S.charging = { start: t, kind: 'bonus', slot: bs, phase: null, shakeAt: -999 }; autoTakeUpTo(t); return { kind: 'bonus' }; }
+  // 早押し(版 0.0.9、N-43):頭の 2 拍前から押してよい。押したまま頭が来たら、そのノーツの貯めが始まる(promoteCharge)
+  const ahead = abilAhead(t), wait = () => { S.abilWait = { start: t, ahead, shakeAt: -999 }; };
+  if (enemyTurnAt(t)) { // 敵の番は始められない(D230)。待てない時はボタンが 0.3 秒暗くなるだけ
+    if (ahead) { wait(); return { kind: 'wait' }; }
+    S.abilBlockAt = t; S.stats.abilityBlocked = (S.stats.abilityBlocked || 0) + 1; return { kind: 'enemyTurn' };
+  }
+  if (S.mp >= CONFIG.abilityCost) { S.charging = { start: t, kind: 'normal', phase: null, shakeAt: -999, ahead }; autoTakeUpTo(t); return { kind: 'normal' }; }
+  if (ahead) { // MP が足りない時:窓にノーツがあれば今までどおり叩きとして取り(D188)、押したまま待つ
+    const hit = !inBonusGap(t) && noteInReach(t); wait();
+    return hit ? { kind: 'wait', attack: judgeAttack(t) } : { kind: 'wait' };
+  }
   S.mpFailAt = t;
   // 不発でも攻撃(D188):MP が足りずに貯めにならない押しは、その時刻で攻撃として判定(攻撃のボタンと mergeMs 以内なら 1 回にまとまる)
   // ボーナスの間(押し始めの 150 ms 前〜◎ の 140 ms 後)の空振りは、攻撃にせず何もしない(D197。D188 の例外。中は刻みノートを消してあり、ノーツ外になるため)
-  if ((S.bonusSlots || []).some((x) => t >= x.startTime - BONUS_CLEAR_BEFORE - EPS && t <= x.endTime + CONFIG.windowBeat * CONFIG.releaseScale + EPS)) return { kind: 'bonusIdle' };
+  if (inBonusGap(t)) return { kind: 'bonusIdle' };
   return { kind: 'nomp', attack: judgeAttack(t) };
+}
+const inBonusGap = (t) => (S.bonusSlots || []).some((x) => t >= x.startTime - BONUS_CLEAR_BEFORE - EPS && t <= x.endTime + CONFIG.windowBeat * CONFIG.releaseScale + EPS);
+// 右の叩きで取れるノーツが窓にあるか(一番近い物が使用済みなら、早押しで取れる次の物も見る)
+function noteInReach(t) {
+  if (zoneAt(t)) return true;
+  const x = nearestAny(t); if (canTake(t, x)) return true;
+  return !!x?.note.used && x.kind !== 'green' && CONFIG.offBeatMode === 'notes' && !enemyTurnAt(t) && !!nextUnusedNote(t, Math.max(CONFIG.windowBeat, (CONFIG.earlyGoodMs || 0) / 1000));
+}
+// 頭まで 2 拍以内に来ている、まだ使っていない貯めのノーツ(ボタンが光り始める時と同じ)。無ければ null
+function abilAhead(t) {
+  const lead = 2 * 60 / chart.tempo.bpmAt(Math.max(0, t)), near = (x) => x.startTime > t && t >= x.startTime - lead - EPS;
+  const ph = S.charges.find((c) => !c.phaseShot && near(c)), bs = (S.bonusSlots || []).find((x) => !x.used && near(x));
+  return ph && !(bs && bs.startTime < ph.startTime) ? { kind: 'phase', at: ph.startTime, phase: ph } : bs ? { kind: 'bonus', at: bs.startTime, slot: bs } : null;
 }
 // ボーナスの貯めになる時間か:押し始めの窓の前の端から、◎ のリリースの窓(140 ms)の前まで(D197)
 function bonusPressable(x, t) { return t >= x.startTime - Math.min(CONFIG.windowBeat, BONUS_CLEAR_BEFORE) - EPS && t <= x.endTime - CONFIG.windowBeat * CONFIG.releaseScale + EPS; }
 // 通常の貯めのまま貯めフェーズに入ったら、フェーズの貯めに変わる(そのフェーズでまだ撃っていなければ)
-function promoteCharge(t) {
+// 早押し(版 0.0.9):頭が来たら、待ちは貯めになり、2 拍前からの通常の貯めはボーナスの貯めに替わる(どちらも時刻どおりに押した時と同じ)
+//  lag = 頭からこの秒だけ遅らせて替える(画面の側だけ。頭の直前に離した知らせが、少し遅れて届いても間に合うように)
+function promoteCharge(t, lag = 0) {
+  const w = S.abilWait;
+  if (w && t - lag >= w.ahead.at - EPS) {
+    const a = w.ahead; S.abilWait = null;
+    if (a.kind === 'phase' ? !a.phase.phaseShot : !a.slot.used) { S.charging = { start: a.at, seen: w.start, kind: a.kind, phase: a.phase || null, slot: a.slot, shakeAt: w.shakeAt }; if (a.slot) takeSlot(a.slot); }
+  }
   const c = S.charging;
   if (!c || c.kind !== 'normal') return;
+  if (c.ahead?.kind === 'bonus' && !c.ahead.slot.used && t - lag >= c.ahead.at - EPS) { c.kind = 'bonus'; c.slot = c.ahead.slot; takeSlot(c.slot); return; }
   const ph = chargeAt(t);
   if (ph && !ph.phaseShot) { c.kind = 'phase'; c.phase = ph; }
 }
+function takeSlot(x) { x.used = true; S.stats.bonus.pressed++; }
 // リリース
 function abilityUp(t) {
+  promoteCharge(t);
+  if (S.abilWait) { S.abilWait = null; return { kind: 'ignored' }; } // 頭より前に離した:何も起きない
   const c = S.charging;
   if (!c) return { kind: 'ignored' };
-  promoteCharge(t);
   autoTakeUpTo(t + 60 / chart.tempo.bpmAt(Math.max(0, t))); // 離す時の 1 拍後までの右ノーツも取る(D207「前後 1 拍」)
   S.charging = null;
   const sc = CONFIG.releaseScale, W = CONFIG.windowBeat * sc; // リリースの窓 = 140 ms
@@ -1765,13 +1840,13 @@ function abilityUp(t) {
   afterHit();
   return { kind, grade, d, dmg, charge: c.kind, mpBefore, mpFactor, auto: (c.auto || []).length, autoAdd: Math.round(autoAdd) };
 }
-function cancelCharge() { S.charging = null; }
+function cancelCharge() { S.charging = null; S.abilWait = null; }
 
 // 入力 → 判定 → 演出
 const GRADE_COL = { PERFECT: '#e6fdff', GREAT: '#3ff0ff', GOOD: '#5fa8bd' };
-function onAttack(t) {
+function onAttack(t, move = false) {
   if (S.result) return null;
-  return showAttack(judgeAttack(t), t);
+  return showAttack(judgeAttack(t, move), t);
 }
 // 連打区域のフィールドの文字と縁(D223・D224):1 小節前から縁がレモン色に拍で光る、入った時に RUSH!、間は RUSH n HIT 合計、終わりはフィニッシュで合計を 1 秒
 function drawRushField(t, pulse) {
@@ -1843,7 +1918,7 @@ function zoneShakeOffset(t, dt) {
 }
 // 攻撃の判定の見せ方(攻撃のボタンと、MP 不足のアビリティの押し、D188)
 function showAttack(r, t) {
-  if (r.kind === 'merged') return r; // 同時押しのまとめ:2 回目は何も起きない
+  if (r.kind === 'merged' || r.kind === 'moveNone' || r.kind === 'moveShare') return r; // 同時押しのまとめ:2 回目は何も起きない
   if (r.zoneK > 0) { zoneHitFx(r.zoneK, r.dmg); const z = zoneAt(t); if (z) { const X = Math.max(1, Math.round((z.endBeat - z.startBeat) * 2)); for (let i = 0; i < X; i++) { const tt = chart.tempo.beatToTime(z.startBeat + i / 2); if (Math.abs(tt - t) < 0.1 && !(S.rushDots ??= new Map()).has(tt)) { S.rushDots.set(tt, S.t); break; } } } }
   // レーンの的に押したずれの縦線を残す(ui 4)。ノーツ外は一番近い刻みノートとのずれ
   { const d = Number.isFinite(r.d) ? r.d : nearestTap(t)?.d; if (Number.isFinite(d) && Math.abs(d) < 0.3) (S.ticks ??= []).push({ at: S.t, d, side: sideNear(t - d) }); }
@@ -1860,7 +1935,7 @@ function onAbilityDown(t) {
   if (S.result) return null;
   const r = abilityDown(t);
   if (r.kind === 'phase' || r.kind === 'normal' || r.kind === 'bonus') audio?.sfx('charge'); // MP 不足は貯めの音を鳴らさない(MP バーが光る)
-  if (r.kind === 'nomp' && r.attack) showAttack(r.attack, t); // 不発でも攻撃(D188)
+  if (r.attack) showAttack(r.attack, t); // 不発でも攻撃(D188)
   return r;
 }
 function onAbilityUp(t) {
@@ -1903,7 +1978,7 @@ function cutChargeInEnemyTurn(t) {
   if (!c || c.kind !== 'normal' || !enemyTurnAt(t) || chargeAt(t)) return;
   const sp = turnSpanAt(t);
   if (!sp || c.start >= sp.start) return;
-  if (t > sp.start + 60 / chart.tempo.bpmAt(Math.max(0, sp.start)) + EPS) { S.charging = null; S.stats.chargeCut = (S.stats.chargeCut || 0) + 1; }
+  if (t > sp.start + 60 / chart.tempo.bpmAt(Math.max(0, sp.start)) + EPS) { S.charging = null; S.stats.chargeCut = (S.stats.chargeCut || 0) + 1; if (c.ahead && c.ahead.at > t) S.abilWait = { start: c.start, ahead: c.ahead, shakeAt: c.shakeAt }; } // 2 拍前からの物は待ちに移す
 }
 
 // ---------- 攻撃の形 ----------
@@ -2018,7 +2093,8 @@ function update(perfNow) {
   const frameFailedBefore = !!S.failed;
 
   processInputs();
-  promoteCharge(t);
+  if (S.abilWait && !S.abilWait.rang && t >= S.abilWait.ahead.at) { S.abilWait.rang = true; audio?.sfx('charge'); } // 待っていた貯めの音は頭で
+  promoteCharge(t, 0.03);
   stockTick(t); // 見逃した右ノーツ・区域を出た +1、押している間の自動取り(T30)
   // 連打区域の入りと終わり(D223・D224):入った瞬間に白い光と RUSH!、出た時にフィニッシュと +1
   for (const z of S.zones || []) {
@@ -2131,6 +2207,7 @@ function hurt(dmg, t, small = false) {
   if (!dmg) return false;
   if (S.graze?.pend > 0) { S.graze.lost = S.graze.pend; S.graze.lostAt = t; S.stats.graze.lost += S.graze.pend; S.graze.pend = 0; } // その番のかすりの MP は消える(D232)
   if (S.charging) S.charging.shakeAt = t; // 貯めは取り消さない
+  if (S.abilWait) S.abilWait.shakeAt = t;
   if (S.broken) return true; // 撃破後:赤い光・HP バーの揺れ・数字は出さない。コンボが灰色で切れる演出は drawLaneCombo がコンボの下がりから出す
   S.hurtAt = t;
   audio?.sfx('hurt');
@@ -2155,8 +2232,9 @@ function runInputs(list, opts = {}) {
   S = newState();
   if (opts.dodge) S.botDodge = true; // 避けるボット:カウンターの着弾に当たらない
   if (opts.counterHit) S.botHit = true; // カウンターはいつも当たった(成功)にする
-  const order = { attack: 0, attackUp: 0.5, up: 1, down: 2 };
-  const sorted = [...list].sort((a, b) => a.t - b.t || order[a.type] - order[b.type]);
+  const order = { attack: 0, moveTap: 0, attackUp: 0.5, up: 1, down: 2 };
+  const at = (x) => x.at ?? x.t; // moveTap は離した時刻 at の順に、触れた時刻 t で判定する
+  const sorted = [...list].sort((a, b) => at(a) - at(b) || order[a.type] - order[b.type]);
   const results = [];
   let prev = 0;
   const firstCharge = S.charges[0]?.startTime ?? Infinity;
@@ -2172,14 +2250,15 @@ function runInputs(list, opts = {}) {
   };
   const stockAtTurns = [];
   for (const inp of sorted) {
-    advance(inp.t);
-    while (stockAtTurns.length < turnStarts.length && inp.t >= turnStarts[stockAtTurns.length]) { stockTick(turnStarts[stockAtTurns.length]); stockAtTurns.push(S.stock); }
-    S.t = inp.t;
-    stockTick(inp.t);
-    resolveCounters(inp.t);
-    promoteCharge(inp.t);
-    holdExpire(inp.t);
-    const fn = inp.type === 'attack' ? judgeAttack : inp.type === 'attackUp' ? judgeAttackUp : inp.type === 'up' ? abilityUp : abilityDown;
+    const now = at(inp);
+    advance(now);
+    while (stockAtTurns.length < turnStarts.length && now >= turnStarts[stockAtTurns.length]) { stockTick(turnStarts[stockAtTurns.length]); stockAtTurns.push(S.stock); }
+    S.t = now;
+    stockTick(now);
+    resolveCounters(now);
+    promoteCharge(now);
+    holdExpire(now);
+    const fn = inp.type === 'attack' ? judgeAttack : inp.type === 'moveTap' ? (t) => judgeAttack(t, true) : inp.type === 'attackUp' ? judgeAttackUp : inp.type === 'up' ? abilityUp : abilityDown;
     results.push({ ...inp, ...fn(inp.t) });
   }
   advance(S.songEnd);
@@ -2660,7 +2739,7 @@ function updateLayout() {
   if (on !== MOBILE.on) { MOBILE.on = on; document.body.classList.toggle('mobile', on); }
   if (!on) {
     if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
-    input.fieldRect = null; input.mapPoint = null; input.safe = null; input.band = null;
+    input.fieldRect = null; input.mapPoint = null; input.safe = null; input.band = null; input.avoid = null;
     if (MOBILE.portrait) { setPortrait(false); }
     if (VIEW.w !== ARENA.w || VIEW.h !== ARENA.h) { VIEW.w = ARENA.w; VIEW.h = ARENA.h; camSnapNow(); }
     MOBILE.P = null;
@@ -2696,6 +2775,7 @@ function updateLayout() {
   Object.assign(MOBILE, { vw, vh, dpr, safe: sf, band, s: sc, field: { x: fx0, y: fy0, w: fw, h: fh }, gutter: fx0 - sf.l });
   input.fieldRect = { left: fx0, right: fx0 + fw, top: fy0, bottom: fy0 + fh };
   input.safe = sf;
+  { const m = mobileParts().mult; input.avoid = { x: m.x, y: m.y, w: 160 * m.k, h: 180 * m.k }; } // 倍率・コンボの枠(drawMobile の切り抜きと同じ高さ)
   input.mapPoint = (cx, cy) => { const f = fitOf(); return { x: (cx - f.ox) / f.k, y: (cy - f.oy) / f.k }; };
 }
 const MOBILE_BAND = 0.16;
@@ -3113,7 +3193,7 @@ function drawSongRow() {
 }
 // 縦のタイトルの下半分:タッチの操作の説明(キーボードの説明の代わり)と、長い行の折り返し
 function drawTitlePortrait(pulse) {
-  const lines = [['移動', '下の帯の左半分(ジョイスティック)'], ['攻撃', '下の帯の右半分。棒が真ん中の枠で叩く'], ['アビリティ', '右上の丸を長押し → 離す(MP 40)'], ['', 'ピンクのボーナスは MP 0 でも'], tempoNew() ? ['敵の番', '避ける。緑だけ(押さなくてよい)'] : ['緑のノーツ', '左から薄く。押さなくてよい'], ['ストック', '右のノーツで +1。外した押しで使う']]; // T29c・T30b
+  const lines = [['移動', '下の帯の左半分(軽いタップは叩き)'], ['攻撃', '下の帯の右半分。棒が真ん中の枠で叩く'], ['アビリティ', '左右の丸を長押し → 離す(MP 40)'], ['', 'ピンクのボーナスは MP 0 でも'], tempoNew() ? ['敵の番', '避ける。緑だけ(押さなくてよい)'] : ['緑のノーツ', '左から薄く。押さなくてよい'], ['ストック', '右のノーツで +1。外した押しで使う']]; // T29c・T30b
   lines.forEach(([k, v], i) => { const y = 340 + i * 26; if (k) smallText(k, W / 2 - 120, y, C.ally, minPx(15, 12), 'right', 'bold'); smallText(v, W / 2 - 104, y, C.text, minPx(15, 12)); }); // 難易度の案内の分だけ下げた(T29b)
   let y = 340 + lines.length * 26 + 2;
   y += wrapText(RULE_LINE, W / 2, y, 440, C.text, 13, 18) * 18 + 16;
@@ -3831,8 +3911,8 @@ function drawPlayer(t, pulse, locked, part = 'all') {
     g.beginPath(); g.arc(0, 0, r + 9, 0, Math.PI * 2); g.stroke();
     g.restore();
   }
-  if (S.charging) {
-    const c = S.charging, k = Math.min(1, (t - c.start) / 1.0);
+  if (S.charging || S.abilWait) { // 早押しの待ちの間も同じ見た目
+    const c = S.charging || S.abilWait, k = Math.min(1, (t - (c.seen ?? c.start)) / 1.0);
     // 被弾しても貯めは続く。輪を一瞬揺らして「まだ貯まっている」と見せる
     const sh = Math.max(0, 1 - (t - c.shakeAt) / 0.3);
     const ox = sh ? (Math.random() - 0.5) * 10 * sh : 0, oy = sh ? (Math.random() - 0.5) * 10 * sh : 0;
@@ -4050,7 +4130,9 @@ function abilityCue(t) {
     if (c) { kbt = 'pre'; glowK = Math.max(glowK, 0.25 + 0.75 * pulse); } // 「長押し」の代わりに拍で光る
   }
   if (t - S.mpFailAt < 0.6 && t >= S.mpFailAt) { text = 'MP 40'; kbt = 'mp'; big = false; }
-  return (S.abilCue = { glow: glowK, text, kb: kbt, big, burst, key: kb });
+  const block = t >= S.abilBlockAt ? Math.max(0, 1 - (t - S.abilBlockAt) / 0.3) : 0; // 敵の番で押せない(版 0.0.9、N-43)
+  if (block > 0) kbt = 'block';
+  return (S.abilCue = { glow: glowK, text, kb: kbt, big, burst, key: kb, block, blockColor: '#b26bff' });
 }
 
 // ---------- 下のリズムレーン:的は真ん中、ノーツは左右から縦の棒で流れる(ui 4 章、D178〜D181)----------
@@ -4303,11 +4385,11 @@ function drawLane() {
 }
 // キーの絵 [X](アビリティの合図、D181)。cx, cy = 真ん中
 function drawKeyCue(cx, cy, ac) {
-  const k = ac.kb === 'rel' ? 1 : ac.kb === 'hold' ? 0.75 : ac.kb === 'pre' ? 0.35 + 0.65 * ac.glow : 0.5, s = ac.kb === 'rel' ? 1.25 : 1;
+  const k = ac.kb === 'rel' ? 1 : ac.kb === 'hold' ? 0.75 : ac.kb === 'pre' ? 0.35 + 0.65 * ac.glow : ac.kb === 'block' ? 0 : 0.5, s = ac.kb === 'rel' ? 1.25 : 1;
   const w = 22 * s, h = 18 * s;
   if (ac.kb === 'rel' || ac.kb === 'hold') glow(g, cx, cy, 26 * s, PINK_A(0.95), k);
   rrect(cx - w / 2, cy - h / 2, w, h, 4); g.fillStyle = `rgba(60,16,50,${0.6 + 0.35 * k})`; g.fill();
-  g.strokeStyle = C.pink; g.globalAlpha = 0.5 + 0.5 * k; g.lineWidth = 2; g.stroke(); g.globalAlpha = 1;
+  g.strokeStyle = ac.kb === 'block' ? ac.blockColor : C.pink; g.globalAlpha = 0.5 + 0.5 * k; g.lineWidth = 2; g.stroke(); g.globalAlpha = 1;
   smallText(ac.key || 'X', cx, cy + 0.5, ac.kb === 'rel' ? '#ffffff' : C.pink, minPx(13 * s, 12), 'center', 'bold');
   if (ac.kb === 'rel' && ac.burst != null) { g.strokeStyle = C.pink; g.globalAlpha = 1 - ac.burst; g.lineWidth = 2; g.beginPath(); g.arc(cx, cy, 14 + 26 * ac.burst, 0, Math.PI * 2); g.stroke(); g.globalAlpha = 1; }
   if (ac.kb === 'mp') smallText('MP 40', cx + w / 2 + 6, cy, C.pink, minPx(13, 12), 'left', 'bold');
@@ -4440,7 +4522,7 @@ function drawHud() {
   const st = [];
   if (inSection(t)) st.push(['CHANCE ダメージ 2 倍', C.boss]);
   if (inCharge(t)) st.push(['CHARGE 動けない', C.charge]);
-  if (S.charging) st.push([S.charging.kind === 'phase' ? 'フェーズの貯め' : 'アビリティ貯め中', C.pink]);
+  if (S.charging || S.abilWait) st.push([(S.charging?.kind ?? S.abilWait.ahead.kind) === 'phase' ? 'フェーズの貯め' : 'アビリティ貯め中', C.pink]);
   st.forEach(([s, c], i) => {
     const yy = y + 208 + i * 21, fs = MOBILE.on ? minPx(11, 10) : 11;
     g.font = `bold ${fs}px sans-serif`; const bw = Math.max(140, g.measureText(s).width + fs * 1.4); // 縦長は文字が大きくなるので、枠を文字に合わせて右へ広げる(左の端で切れない、N-7)

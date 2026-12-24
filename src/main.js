@@ -2079,6 +2079,7 @@ function resumeNow() {
 
 // ---------- 更新 ----------
 function update(perfNow) {
+  if (audio.clockDead(perfNow)) { pauseGame(); return; } // 音の時計が止まった:一時停止にして、次のタップで音を作り直す
   const dt = Math.min(0.05, (perfNow - S.lastFrame) / 1000);
   S.lastFrame = perfNow;
   audio.update();
@@ -4638,7 +4639,8 @@ function drawPause() {
   if (phase === 'paused') {
     neonText('PAUSE', cx, cy - 30, C.ally, 52);
     smallText(input.source === 'touch' ? 'タップで再開(ボタンの外)' : 'Enter / Z / クリックで再開 ・ R でリトライ', cx, cy + 24, C.text, 16, 'center');
-    smallText('再開すると 4 拍のカウントダウン(その間は動けない)', cx, cy + 50, C.sub, 13, 'center');
+    if (audio?.deadRun >= 2) smallText('音が止まりました。ページを開き直してください', cx, cy + 50, C.notice, minHere(17, 12), 'center', 'bold'); // 作り直しても続けてだめな時だけ
+    else smallText('再開すると 4 拍のカウントダウン(その間は動けない)', cx, cy + 50, C.sub, 13, 'center');
     if (MOBILE.portrait) wrapText(RULE_LINE, cx, cy + 80, 460, C.text, 13, 17); else smallText(RULE_LINE, cx, cy + 82, C.text, 12, 'center');
     if (laneHintOn) smallText(`レーン:${laneHintText()}`, cx, cy - 72, C.gold, 14, 'center', 'bold');
     drawLaneGuide(cx, cy - 250); // 3 段になったので上へ(T28b・T30b)

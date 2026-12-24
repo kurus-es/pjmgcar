@@ -1510,7 +1510,7 @@ function restGap(t) { return 0.5 * 60 / chart.tempo.bpmAt(Math.max(0, t)); }
 //     刻みノート:±100 ms 以内で未使用なら刻み、使用済みか窓の外なら拍外(ノーツ外)
 // move = 移動の側のタップ(版 0.0.9、N-39):離してから届くので、右の叩きと順が前後する。ノーツを取れる時だけ叩きにし、取れなければ何も書き替えない
 function judgeAttack(t, move = false) {
-  if (move) { const no = moveTapNone(t); if (no) return no; }
+  if (move) { if (S.charging) autoTakeUpTo(t); const no = moveTapNone(t); if (no) return no; } // 貯めの間は、先に自動取りを済ませる(取られるノーツを左のタップが取り合わない)
   S.prevAttackAt = t;
   if (CONFIG.mergeMs > 0 && t - S.mergeFrom >= 0 && t - S.mergeFrom <= CONFIG.mergeMs / 1000 + EPS) { S.stats.merged++; return { kind: 'merged', d: t - S.mergeFrom }; }
   S.prevAttackWasOff = false; // ノーツ外なら下で true にする(まとめた入力は変えない)
@@ -2041,6 +2041,7 @@ function hitTest(a, px, py) {
 
 // ---------- 一時停止(combat 2)----------
 function pauseGame() {
+  resumeNo++; // 音が動くのを待っている再開を取り消す(一時停止の間に窓を離れた時・リトライの後も)
   if (phase !== 'playing' && phase !== 'countdown') return;
   if (phase === 'playing') S.pausedAt = songTimeAt(performance.now());
   S.t = S.pausedAt;

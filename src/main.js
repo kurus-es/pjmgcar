@@ -3257,7 +3257,7 @@ function drawTeleFloor(beat, pulse) {
 // ---------- 寝たカメラの床・空・霧(版 0.0.5、設計書 1.2・1.4)----------
 // 床に描く物を画面の外の板(BOARD)に真上から描き、窓の横の細い帯ごとに、遠いほど小さく写す(案 A)
 const TILT_M = 300; // 板はフィールドの外もこの幅まで(その先は霧の色)
-const TILT_PX = 2.4e6, TILT_PX_PHONE = 1.2e6; // 板の画素の数の上限(重さの上限)。スマホの配置は半分(版 0.0.9)
+const TILT_PX = 2.4e6; // 板の画素の数の上限(重さの上限)
 const TILT_STRIP_ERR = 0.012; // 1 本の帯の中の奥行きの変わりの上限(帯を細くする目安)
 const TILT_FOG = [36, 19, 56]; // 遠い床の霧の色
 const TILT_SKY = ['#03040a', '#140a2c', '#4a1a6e', '#b0389c']; // 空:上は今の背景の黒紺、水平線の近くは明るい紫〜マゼンタ
@@ -3292,7 +3292,7 @@ function drawTiltFloor(T, t, beat, sec, chg, pulse, tk) {
   const kf = f / tcDepth(T, by0), bx0 = Math.max(C.x - cx / kf, -TILT_M), bx1 = Math.min(C.x + (VIEW.w - cx) / kf, FIELD.w + TILT_M);
   if (by1 > by0 && bx1 > bx0 && Number.isFinite(by0 + by1 + bx0 + bx1)) {
     const bwF = bx1 - bx0, bhF = by1 - by0, kn = f / tcDepth(T, by1);
-    const bs = Math.min(1.5, Math.max(0.35, kn * artPx()), 2048 / bwF, 2048 / bhF, Math.sqrt((MOBILE.on ? TILT_PX_PHONE : TILT_PX) / (bwF * bhF)));
+    const bs = Math.min(1.5, Math.max(0.35, kn * artPx()), 2048 / bwF, 2048 / bhF, Math.sqrt(TILT_PX / (bwF * bhF)));
     const bw = Math.ceil(bwF * bs), bh = Math.ceil(bhF * bs);
     if (!BOARD) { BOARD = document.createElement('canvas'); BOARD.width = BOARD.height = 0; BOARD_G = BOARD.getContext('2d'); }
     if (BOARD.width < bw || BOARD.height < bh) { BOARD.width = Math.min(2048, Math.max(BOARD.width, Math.ceil(bw / 256) * 256)); BOARD.height = Math.min(2048, Math.max(BOARD.height, Math.ceil(bh / 256) * 256)); BOARD_PAT = null; }

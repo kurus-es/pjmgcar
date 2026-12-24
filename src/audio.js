@@ -11,6 +11,7 @@ export class AudioEngine {
     this.maxLate = 0.05; // 1 秒より短い音は、予定からこれより遅れたら鳴らさない(長い音と 50 ms 以内の遅れは、遅れた分だけ先から)
     this.dead = false; // 音が止まった印。次のタップ(wake)で ctx を作り直す
     this.deadRun = 0; // 続けて止まった回数。時計が 1 秒進んだら 0
+    this.remade = false; // 作り直した。時計が 1 秒進むまで、もう作り直さない(原因を問わず 1 回だけ)
     this.open(0.8);
     this.buffers = {};
     this.startTime = null;
@@ -27,20 +28,20 @@ export class AudioEngine {
     this.clockAt = null; this.still = 0; this.ran = 0; // 前のコマの時計・進まない秒・進んだ秒
     this.askAt = null; // 動かすよう初めに頼んだ時刻。動いたら null
   }
-  markDead() { if (!this.dead) { this.dead = true; this.deadRun++; this.ran = 0; } }
+  markDead() { this.deadRun++; this.ran = 0; if (!this.remade) this.dead = true; }
   // 止まった印があれば作り直す。読んだ音(buffers)と音量はそのまま
   reopen() {
     const old = this.ctx, gain = this.master.gain.value;
     this.stop();
     try { old.close().catch(() => {}); } catch {}
-    try { this.open(gain); this.dead = false; } catch (e) { this.deadRun++; console.warn(`音を作り直せない(${e?.message || e})`); } // 印は残り、次のタップでもう一度
+    try { this.open(gain); this.dead = false; this.remade = true; } catch (e) { this.deadRun++; console.warn(`音を作り直せない(${e?.message || e})`); } // 印は残り、次のタップでもう一度
   }
   // 見張り(遊ぶ間とカウントダウンに毎コマ呼ぶ)。時計が止まっていたら true。1 コマで足すのは 0.25 秒まで(コマが長く空いた時に、まちがって止めない)
   clockDead(perfNow) {
     const c = this.ctx.currentTime, dt = Math.max(0, Math.min(0.25, (perfNow - (this.tickAt ?? perfNow)) / 1000));
     this.tickAt = perfNow;
     if (c !== this.clockAt) {
-      if (this.clockAt !== null) { this.ran += c - this.clockAt; if (this.ran >= 1) this.deadRun = 0; }
+      if (this.clockAt !== null) { this.ran += c - this.clockAt; if (this.ran >= 1) { this.deadRun = 0; this.remade = false; } }
       this.clockAt = c; this.still = 0; this.askAt = null;
       return false;
     }
@@ -84,8 +85,8 @@ export class AudioEngine {
   // 再開が遅いだけの端末もあるので、作り直すのは 8 秒待った後の 1 回だけ。その後は同じ ctx を待ち続ける(毎回作り直すと、いつまでも始まらない)
   wake() {
     const now = performance.now();
-    if (this.ctx.state === 'running') this.askAt = null;
-    else if (this.askAt !== null && now - this.askAt >= ASK_DEAD) { this.askAt = null; if (++this.deadRun < 2) this.dead = true; }
+    if (this.ctx.state === 'running') { this.askAt = null; if (this.ctx.currentTime !== this.clockAt) this.dead = false; } // 印の後で動き出していたら、作り直さない
+    else if (this.askAt !== null && now - this.askAt >= ASK_DEAD) { this.askAt = null; this.markDead(); }
     if (this.dead) this.reopen();
     if (this.ctx.state !== 'running') this.askAt ??= now;
     return this.ctx.resume().catch(() => {});

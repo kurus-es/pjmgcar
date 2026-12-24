@@ -4,6 +4,8 @@ let ownRead = false; // 変換が 1 本でも返らなかったら、ページ�
 
 const CLOCK_DEAD = 3; // 遊ぶ間に音の時計がこの秒だけ進まなければ、止まったと見る(iOS は state が running のまま止まることがある。版 0.0.9 設計書 1.3)
 
+const ASK_DEAD = 8000; // 動かすよう頼んでからこの ms たっても running でなければ、次のタップで 1 回だけ作り直す
+
 export class AudioEngine {
   constructor() {
     this.maxLate = 0.05; // 1 秒より短い音は、予定からこれより遅れたら鳴らさない(長い音と 50 ms 以内の遅れは、遅れた分だけ先から)
@@ -23,6 +25,7 @@ export class AudioEngine {
     this.master.connect(this.ctx.destination);
     this.kSmooth = null; // 前の ctx との時計の差は使えない
     this.clockAt = null; this.still = 0; this.ran = 0; // 前のコマの時計・進まない秒・進んだ秒
+    this.askAt = null; // 動かすよう初めに頼んだ時刻。動いたら null
   }
   markDead() { if (!this.dead) { this.dead = true; this.deadRun++; this.ran = 0; } }
   // 止まった印があれば作り直す。読んだ音(buffers)と音量はそのまま
@@ -30,7 +33,7 @@ export class AudioEngine {
     const old = this.ctx, gain = this.master.gain.value;
     this.stop();
     try { old.close().catch(() => {}); } catch {}
-    try { this.open(gain); this.dead = false; } catch (e) { console.warn(`音を作り直せない(${e?.message || e})`); } // 印は残り、次のタップでもう一度
+    try { this.open(gain); this.dead = false; } catch (e) { this.deadRun++; console.warn(`音を作り直せない(${e?.message || e})`); } // 印は残り、次のタップでもう一度
   }
   // 見張り(遊ぶ間とカウントダウンに毎コマ呼ぶ)。時計が止まっていたら true。1 コマで足すのは 0.25 秒まで(コマが長く空いた時に、まちがって止めない)
   clockDead(perfNow) {
@@ -38,7 +41,7 @@ export class AudioEngine {
     this.tickAt = perfNow;
     if (c !== this.clockAt) {
       if (this.clockAt !== null) { this.ran += c - this.clockAt; if (this.ran >= 1) this.deadRun = 0; }
-      this.clockAt = c; this.still = 0;
+      this.clockAt = c; this.still = 0; this.askAt = null;
       return false;
     }
     this.still += dt;
@@ -78,12 +81,18 @@ export class AudioEngine {
   }
 
   // 音を動かす。利用者の操作の中で呼ぶ(iOS)。返り値 = 動き出すのを待つ約束(失敗しても投げない)
-  wake() { if (this.dead) this.reopen(); return this.ctx.resume().catch(() => {}); }
+  // 再開が遅いだけの端末もあるので、作り直すのは 8 秒待った後の 1 回だけ。その後は同じ ctx を待ち続ける(毎回作り直すと、いつまでも始まらない)
+  wake() {
+    const now = performance.now();
+    if (this.ctx.state === 'running') this.askAt = null;
+    else if (this.askAt !== null && now - this.askAt >= ASK_DEAD) { this.askAt = null; if (++this.deadRun < 2) this.dead = true; }
+    if (this.dead) this.reopen();
+    if (this.ctx.state !== 'running') this.askAt ??= now;
+    return this.ctx.resume().catch(() => {});
+  }
   // 動き出すのを 2 秒まで待つ。動いたか
   async awake(woken) {
-    const ctx = this.ctx;
-    if (ctx.state !== 'running') await limit(woken, 2000).catch(() => {});
-    if (ctx.state !== 'running' && ctx === this.ctx) this.markDead(); // 待つ間に作り直した後なら、新しい方に印を付けない
+    if (this.ctx.state !== 'running') await limit(woken, 2000).catch(() => {});
     return this.ctx.state === 'running';
   }
 

@@ -1,4 +1,7 @@
 // Web Audio で BMS の BGM チャンネルを鳴らす。時間はすべて AudioContext.currentTime 基準。
+import { LOAD, DECODE, limit, readWav } from './loader.js';
+let ownRead = false; // 変換が 1 本でも返らなかったら、ページを開いている間ずっと自分で読む(6 本ずつ待ち続けないため。版 0.0.9 設計書 1.3)
+
 export class AudioEngine {
   constructor() {
     this.maxLate = 0.05; // 1 秒より短い音は、予定からこれより遅れたら鳴らさない(長い音と 50 ms 以内の遅れは、遅れた分だけ先から)
@@ -13,25 +16,42 @@ export class AudioEngine {
     this.sources = new Set();
   }
 
-  // 1 組ぶんの音を別の入れ物に読む(今の buffers は触らない。差し替えは呼ぶ側)。signal が止まったら途中でやめる
-  async decodeWavs(baseUrl, wavMap, signal) {
-    const missing = [], buffers = {};
-    await Promise.all(Object.entries(wavMap).map(async ([id, file]) => {
+  // 1 組ぶんの音を別の入れ物に読む(今の buffers は触らない。差し替えは呼ぶ側)。load = loader.js の Loading(止まったら途中でやめる)
+  async decodeWavs(baseUrl, wavMap, load) {
+    const missing = [], buffers = {}, list = Object.entries(wavMap);
+    load.total = list.length;
+    await Promise.all(list.map(async ([id, file]) => {
       const names = [file, file.replace(/\.wav$/i, '.ogg'), file.replace(/\.ogg$/i, '.wav')];
-      for (const name of [...new Set(names)]) {
-        if (signal?.aborted) return;
-        try {
-          const res = await fetch(baseUrl + name, { signal });
-          if (!res.ok) continue;
-          const buf = await res.arrayBuffer();
-          if (signal?.aborted) return;
-          buffers[id] = await this.ctx.decodeAudioData(buf);
-          return;
-        } catch { /* 次の拡張子を試す */ }
+      let r = null;
+      for (const name of new Set(names)) { r = await load.get(baseUrl + name); if (r.status !== 404) break; } // 次の拡張子は、無い時だけ試す
+      if (r.ok) {
+        load.got++;
+        const b = await this.decode(r.buf, load.signal);
+        if (b) { buffers[id] = b; load.done++; load.step(); return; }
       }
       missing.push(file);
     }));
     return { buffers, missing };
+  }
+  // 1 本の変換。ふだんは decodeAudioData。返らない・失敗したら自分で WAV を読む。読めなければ null
+  decode(buf, signal) {
+    return DECODE.run(signal, async () => {
+      if (!ownRead) {
+        const copy = buf.slice(0); // decodeAudioData に渡した元は空になるので、読み直す用の写し
+        try { return await limit(this.ctx.decodeAudioData(buf), LOAD.decodeMs); }
+        catch (e) { if (e?.late) ownRead = true; console.warn(`音の変換がだめなので自分で読む(${e?.message || e})`); }
+        buf = copy;
+      }
+      return signal.aborted ? null : readWav(this.ctx, buf);
+    });
+  }
+
+  // 音を動かす。利用者の操作の中で呼ぶ(iOS)。返り値 = 動き出すのを待つ約束(失敗しても投げない)
+  wake() { return this.ctx.resume().catch(() => {}); }
+  // 動き出すのを 2 秒まで待つ。動いたか
+  async awake(woken) {
+    if (this.ctx.state !== 'running') await limit(woken, 2000).catch(() => {});
+    return this.ctx.state === 'running';
   }
 
   start(bgmEvents, leadIn) {

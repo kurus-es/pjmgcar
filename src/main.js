@@ -1,12 +1,13 @@
 import { parseBMS } from './bms.js';
 import { AudioEngine } from './audio.js';
-import { GAME_VERSION, CONFIG, CHANNELS, KEYS, loadOffset, saveOffset, useOffsetOf, applyUrlParams, mpRegenRate, applyPreset, applyDifficulty, loadDifficulty, DIFF_PRESETS, DIFF_LABEL, DIFF_ORDER, isEasyLike, loadUnlock, saveUnlock, urlDifficulty } from './config.js';
+import { GAME_VERSION, CONFIG, phoneDpr, CHANNELS, KEYS, loadOffset, saveOffset, useOffsetOf, applyUrlParams, mpRegenRate, applyPreset, applyDifficulty, loadDifficulty, DIFF_PRESETS, DIFF_LABEL, DIFF_ORDER, isEasyLike, loadUnlock, saveUnlock, urlDifficulty } from './config.js';
 import { Input } from './input.js';
-import { Fx, glow } from './fx.js';
+import { Fx, glow, LIGHT_OP } from './fx.js';
 import { drawSprite, drawFill } from './sprites.js';
 import { checkChart, buildNotes, BONUS_CLEAR_BEFORE } from './chartcheck.js';
 import { createBoss } from './chars/enemy/index.js'; // 版 0.0.2 のボス(ローポリの立体、設計書 2 章)
 import { createAlly } from './chars/ally/index.js'; // 版 0.0.2 の自機・タンク(スプライトスタッキング、設計書 3 章)
+import { Loading } from './loader.js'; // 読み込みの上限と読み直し(版 0.0.9)
 import { SONGS, parseSong, parseBpm, pickBpm } from './songs.js'; // 遊ぶ曲と速さ(版 0.0.8)
 
 // ---------- 画面レイアウト ----------
@@ -109,26 +110,27 @@ const SONG_FREE = !SONG_Q.id; // 曲を選べる(?song=<組> と確かめ用の�
 let want = null, cur = null, job = null, jobNo = 0, lastPlayed = null;
 function wantSong(song) { const bpm = pickBpm(song, lastPlayed, BPM_Q); want = { song, bpm, id: `${song}-${bpm}` }; }
 function ensureAudio() { if (!audio) { audio = new AudioEngine(); setMute(CONFIG.mute); } return audio; } // ?mute=1:音を出さない(音の予定・時刻・判定は普段どおり)
-async function loadSet(id, isSong, signal) {
+async function loadSet(id, isSong, load) {
+  const signal = load.signal;
   const base = `songs/${id}/`, set = { id, check: { errors: [], warnings: [] }, chart: null, buffers: {}, attacks: null, boss: null, song: {}, gridStep: 0.5 };
   const fail = (msg) => { if (signal.aborted) return; set.check.errors.push({ level: 'error', code: 'load', msg }); console.error(msg); };
   const noBonus = params.get('bonus') === 'off'; // ?bonus=off:ボーナスノーツを作らない(比べる用、T28)
   try {
-    let bmsRes = CONFIG.tempo === 'old' ? await fetch(`${base}${id}.tempo-old.bms`, { signal }).catch(() => null) : null; // ?tempo=old:前の流れの譜面があればそれ(T33)
-    if (!bmsRes || !bmsRes.ok) bmsRes = await fetch(`${base}${id}.bms`, { signal });
+    let bmsRes = CONFIG.tempo === 'old' ? await load.get(`${base}${id}.tempo-old.bms`) : null; // ?tempo=old:前の流れの譜面があればそれ(T33)
+    if (!bmsRes || !bmsRes.ok) bmsRes = await load.get(`${base}${id}.bms`);
     let chart = null, json = null;
     if (!bmsRes.ok) fail(`songs/${id}/${id}.bms が読めない(${bmsRes.status})`);
-    else chart = parseBMS(await decodeText(await bmsRes.arrayBuffer()));
-    const atkRes = await fetch(base + 'attacks.json', { signal });
+    else chart = parseBMS(await decodeText(bmsRes.buf));
+    const atkRes = await load.get(base + 'attacks.json');
     if (!atkRes.ok) fail(`songs/${id}/attacks.json が読めない(${atkRes.status})`);
     else {
-      const text = await atkRes.text();
+      const text = new TextDecoder().decode(atkRes.buf);
       try { json = JSON.parse(text); } catch (e) { fail(`songs/${id}/attacks.json の書き方が壊れている(${e.message})`); }
     }
     if (chart && json && !signal.aborted) {
       // 音は先に読んでおく(読めない音を警告に出すため)。AudioContext は 1 つを使い回し、開始のクリックで動かす
       ensureAudio();
-      const { buffers, missing } = await audio.decodeWavs(base, chart.wav, signal);
+      const { buffers, missing } = await audio.decodeWavs(base, chart.wav, load);
       if (signal.aborted) return null;
       set.buffers = buffers;
       if (isSong && missing.length) fail(`songs/${id}/ の音が ${missing.length} 個読めない(${missing[0]} ほか)`); // 音の抜けたまま黙って始めない
@@ -137,9 +139,9 @@ async function loadSet(id, isSong, signal) {
       // やさしいのノーツ(combat 10 章、D146):<曲>.easy.bms があればそのノーツ、無ければふつうの譜面から間引く
       chart.easy = null;
       try {
-        const er = json.song?.easyBms ? await fetch(`${base}${id}.easy.bms`, { signal }) : null; // attacks.json の song.easyBms が true の曲だけ読む(無い曲で 404 を出さない、N-2)
+        const er = json.song?.easyBms ? await load.get(`${base}${id}.easy.bms`) : null; // attacks.json の song.easyBms が true の曲だけ読む(無い曲で 404 を出さない、N-2)
         if (er?.ok) {
-          const ec = parseBMS(await decodeText(await er.arrayBuffer()));
+          const ec = parseBMS(await decodeText(er.buf));
           buildNotes(ec, json, { endTime: endOf(), noBonus, reduce: false });
           chart.easy = { tapNotes: ec.tapNotes, accents: ec.notes1P.filter((n) => n.ch === CHANNELS.bonusPos), noteCount: ec.noteCount, bonusSlots: ec.bonusSlots, source: 'file' };
         }
@@ -151,9 +153,9 @@ async function loadSet(id, isSong, signal) {
       // VeryEasy(combat 10 章、D198〜D202):<曲>.veryeasy.bms があればそれ(攻撃もその譜面の 2P 側)、無ければふつうの譜面から間引く
       chart.veryeasy = null;
       try {
-        const vr = json.song?.veryeasyBms ? await fetch(`${base}${id}.veryeasy.bms`, { signal }) : null; // song.veryeasyBms が true の曲だけ読む(N-2)
+        const vr = json.song?.veryeasyBms ? await load.get(`${base}${id}.veryeasy.bms`) : null; // song.veryeasyBms が true の曲だけ読む(N-2)
         if (vr?.ok) {
-          const vc = parseBMS(await decodeText(await vr.arrayBuffer()));
+          const vc = parseBMS(await decodeText(vr.buf));
           buildNotes(vc, json, { endTime: endOf(), noBonus, reduce: false });
           chart.veryeasy = { tapNotes: vc.tapNotes, accents: vc.notes1P.filter((n) => n.ch === CHANNELS.bonusPos), noteCount: vc.noteCount, bonusSlots: vc.bonusSlots, notes2P: vc.notes2P, source: 'file' };
         }
@@ -161,7 +163,7 @@ async function loadSet(id, isSong, signal) {
       if (!chart.veryeasy) chart.veryeasy = thinVeryEasy(chart, set.attacks);
       set.chart = chart;
     }
-  } catch (e) { fail(String(e)); }
+  } catch (e) { fail(String(e)); } finally { load.end(); }
   return signal.aborted ? null : set;
 }
 // まとめて差し替える。遊ぶ間・結果の画面の間は呼ばない
@@ -176,9 +178,9 @@ function prepare() {
   if (cur?.id === want.id && !cur.check.errors.length) { dropJob(); return null; }
   if (job?.id === want.id && !(job.set && job.set.check.errors.length)) return job;
   dropJob();
-  const ac = new AbortController(), j = { no: ++jobNo, id: want.id, abort: () => ac.abort(), set: null, promise: null };
+  const ac = new AbortController(), j = { no: ++jobNo, id: want.id, abort: () => ac.abort(), load: new Loading(ac.signal), set: null, promise: null };
   job = j;
-  j.promise = loadSet(want.id, !!want.song, ac.signal).then((set) => {
+  j.promise = loadSet(want.id, !!want.song, j.load).then((set) => {
     if (!set || job !== j) return false; // 遅れて届いた古い読み込みは捨てる
     j.set = set;
     if (phase === 'title') takeJob(); // 結果の画面の間は持っておくだけ
@@ -191,6 +193,10 @@ function takeJob() { if (job?.set) { applySet(job.set); job = null; } }
 // 次の組を決めて先に読む(曲を替えた時・結果の画面に入った時)
 function nextSet(song = want.song) { if (!want.song || !SONG_FREE) return; wantSong(song); prepare(); }
 const setLoading = () => !!job && !job.set;
+// 「もう一度読む」(版 0.0.9 設計書 1.3):同じ読み込みの中で、足りない物だけ読み直す(作り替えると、startGame の待つ約束が外れる)
+let retryBox = null; // 今出ているボタンの所(キャンバスの座標)。出ていなければ null
+function loadAgain() { if (!setLoading()) return; audio?.wake(); job.load.again(); retryBox = null; }
+const onRetryBox = (p) => !!(p && retryBox && p.x >= retryBox.x && p.x <= retryBox.x + retryBox.w && p.y >= retryBox.y && p.y <= retryBox.y + retryBox.h);
 const setLabel = (w) => (w?.song ? `${w.song}　${w.bpm} BPM` : chart?.header.title || w?.id || '');
 if (SONG_FREE) wantSong(SONG_Q.song); else want = SONG_Q;
 prepare().promise.then(() => { takeJob(); phase = 'title'; });
@@ -210,23 +216,24 @@ async function startGame() {
   // スマホ:全部の画面にし、画面が暗くならないようにする(使えないブラウザでは何もしない。input 2 章)
   if (input.source === 'touch' && !document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
   if (!wakeLock && navigator.wakeLock) navigator.wakeLock.request('screen').then((w) => { wakeLock = w; w.addEventListener?.('release', () => { wakeLock = null; }); }).catch(() => {});
-  const resumed = ensureAudio().ctx.resume();
+  const woken = ensureAudio().wake();
   if (retry && phase !== 'result') nextSet(); // 途中のやり直しでも速さを決め直す(結果の画面からは、入った時に決めてある)
   if (retry) audio.stop();
   phase = 'loading';
   const j = prepare();
   if (j) { await j.promise; takeJob(); }
-  await resumed;
+  const awake = await audio.awake(woken); // 音が動かない時は、曲を進めずに一時停止の画面で始める(タップで動かし直す)
   if (!canStart()) { goTitle(); return; } // 読めなかった:失敗をタイトルに出す(前の組で始めない)
   unlockFx = null; // NEW の印はタイトルを出るまで
   lastPlayed = want.song ? { song: want.song, bpm: want.bpm } : null;
   S = newState();
+  perfReset();
   fx = new Fx();
   inputQueue.length = 0;
   laneHintOn = lsGet('mockLaneHintSeen') !== '1';
   audio.start(chart.bgm, CONFIG.leadIn);
   phase = 'playing';
-  if (document.hidden || blurred) pauseGame(); // 読み込みを待つ間に、隠れた・ほかの窓へ移った
+  if (document.hidden || blurred || !awake) pauseGame(); // 読み込みを待つ間に、隠れた・ほかの窓へ移った
 }
 
 // 曲の終わり = BGM の音の鳴り終わりの一番遅い時刻と、最後のノートの時刻の遅い方(combat 8)
@@ -693,7 +700,7 @@ function drawSuck() {
     const cx = mx - dy / dl * dl * 0.35, cy = my + dx / dl * dl * 0.35; // 線に垂直に距離の 0.35 倍
     const x = (1 - e) * (1 - e) * q.from.x + 2 * (1 - e) * e * cx + e * e * to.x, y = (1 - e) * (1 - e) * q.from.y + 2 * (1 - e) * e * cy + e * e * to.y;
     const r = 2.5 * (to.k || 1);
-    g.globalCompositeOperation = 'lighter'; g.fillStyle = C.gold; g.globalAlpha = 0.95;
+    g.globalCompositeOperation = LIGHT_OP; g.fillStyle = C.gold; g.globalAlpha = 0.95;
     g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
     if (u >= 1) { q.done = true; S.mpBounceAt = S.t; }
   }
@@ -1230,6 +1237,7 @@ function onRole(role, down, timeStamp, source, info) {
   }
   if (role === 'mute') { setMute(!CONFIG.mute); return; }
   if (role === 'tap') { onTap(info); return; }
+  if (phase === 'loading') { if (retryBox && (role === 'confirm' || role === 'attack')) loadAgain(); return; }
   if (phase === 'title') {
     if (skipUnlockFx()) return; // 開く演出の間はどのキーでも飛ばすだけ
     if (role === 'songPrev' || role === 'songNext') { stepSong(role === 'songPrev' ? -1 : 1); return; }
@@ -1264,6 +1272,7 @@ function setMute(on) {
 }
 // タイトル・一時停止・結果画面で画面を押した(指・マウス)。p = キャンバスの座標
 function onTap(p) {
+  if (phase === 'loading') { if (onRetryBox(p)) loadAgain(); return; }
   if (phase === 'title') { titleTap(p); return; }
   if (phase === 'result') { goTitle(); return; }
   if (phase !== 'paused') return;
@@ -1288,6 +1297,7 @@ function diffButtons() {
 // タイトルを押した:演出の間は飛ばすだけ。START・ボタンの外は開始、難易度のボタンは選ぶ
 function titleTap(p) {
   if (skipUnlockFx()) return;
+  if (onRetryBox(p)) { loadAgain(); return; }
   const sd = p ? songRowAt(p) : 0;
   if (sd) { stepSong(sd); return; }
   const b = p && diffButtonAt(p);
@@ -1966,8 +1976,15 @@ function pauseGame() {
   inputQueue.length = 0;
   phase = 'paused';
 }
+let resumeNo = 0;
+// 音が止められていたら、タップの中で動かしてから再開する。2 秒で動かなければ一時停止のまま(もう一度タップできる)
 function resumeGame() {
   if (phase !== 'paused') return;
+  const no = ++resumeNo, woken = audio.wake();
+  if (audio.ctx.state === 'running') { resumeNow(); return; }
+  audio.awake(woken).then((ok) => { if (ok && no === resumeNo && phase === 'paused' && !document.hidden) resumeNow(); });
+}
+function resumeNow() {
   const P = S.pausedAt;
   const beatLen = 60 / chart.tempo.bpmAt(Math.max(0, P));
   const cd = CONFIG.countdownBeats * beatLen;
@@ -2542,6 +2559,27 @@ function fxImpact(a) {
 
 // ---------- 描画 ----------
 let lastPerf = performance.now(), fpsAvg = 60;
+// ?perf=1:フレームの間の時間(版 0.0.9 設計書 2.3)。1 曲ぶんを 0.5 ms きざみの数え箱に入れ、1 秒に 1 回だけ字を書き替える。外へは送らない
+// 遊んでいる間だけ数え、始めてから・再開してからの 2 秒は数えない
+const PERF = params.get('perf') === '1' ? { bins: new Uint32Array(1000), n: 0, over25: 0, over50: 0, prev: null, from: 0, shownAt: 0, el: null } : null;
+function perfReset() { if (PERF) { PERF.bins.fill(0); PERF.n = PERF.over25 = PERF.over50 = 0; PERF.prev = null; } }
+function perfAt(k) { let c = 0; for (let i = 0; i < PERF.bins.length; i++) { c += PERF.bins[i]; if (c > PERF.n * k) return i / 2; } return 0; }
+const perfStat = () => (PERF ? { dpr: MOBILE.on ? MOBILE.dpr : 1, n: PERF.n, mid: perfAt(0.5), long: perfAt(0.99), over25: PERF.over25, over50: PERF.over50 } : null);
+function perfTick(now) {
+  const P = PERF;
+  if (phase !== 'playing' || document.hidden) P.prev = null;
+  else {
+    if (P.prev === null) P.from = now + 2000;
+    else if (now >= P.from) { const d = now - P.prev; P.bins[Math.min(P.bins.length - 1, Math.round(d * 2))]++; P.n++; if (d > 25) P.over25++; if (d > 50) P.over50++; }
+    P.prev = now;
+  }
+  if (now - P.shownAt < 1000) return;
+  P.shownAt = now;
+  if (!P.el) { P.el = document.createElement('div'); P.el.id = 'perf'; document.body.appendChild(P.el); }
+  const r = perfStat(), big = phase === 'result';
+  P.el.style.cssText = `position:fixed;left:calc(env(safe-area-inset-left, 0px) + 8px);top:calc(env(safe-area-inset-top, 0px) + ${big ? 12 : 0}px);max-width:calc(100vw - 80px);pointer-events:none;white-space:pre-line;z-index:9;color:#fff;background:rgba(0,0,0,0.55);padding:0 4px;font:bold ${big ? 20 : 12}px/1.35 sans-serif`;
+  P.el.textContent = big ? `間 ${Math.round(r.mid)}・長い方 ${Math.round(r.long)}・遅れ ${r.over25} 回\n(50 ms 超え ${r.over50} 回・細かさ ${r.dpr})` : `細かさ ${r.dpr}・間 ${r.mid}・長い方 ${r.long}・遅れ ${r.over25} / ${r.over50}`;
+}
 // 画面が狭い時の文字の大きさ(input 3 章):拡縮した後に cssMin px を下回らないよう、その文字だけ大きく描く
 let viewScale = 1;
 const minPx = (size, cssMin) => Math.max(size, cssMin / viewScale);
@@ -2552,6 +2590,7 @@ function frame(perfNow) {
   const dt = Math.min(0.05, Math.max(0.001, (perfNow - lastPerf) / 1000));
   lastPerf = perfNow;
   fpsAvg = fpsAvg * 0.95 + (1 / dt) * 0.05;
+  if (PERF) perfTick(perfNow);
   updateLayout(); // 向きを変えたら止めて配置を切り替える(portrait 5 章)。「横向きにしてください」はやめた
   viewScale = canvas.getBoundingClientRect().height / H || 1;
   input.draw(phase === 'playing' || phase === 'countdown', !!S && S.t < 4, S ? abilityCue(S.t) : null);
@@ -2627,7 +2666,7 @@ function updateLayout() {
     MOBILE.P = null;
     return;
   }
-  const vw = window.innerWidth, vh = window.innerHeight, dpr = Math.min(3, window.devicePixelRatio || 1);
+  const vw = window.innerWidth, vh = window.innerHeight, dpr = phoneDpr();
   if (canvas.width !== Math.round(vw * dpr) || canvas.height !== Math.round(vh * dpr)) { canvas.width = Math.round(vw * dpr); canvas.height = Math.round(vh * dpr); }
   const sf = readSafe();
   if (SAFE_Q) { const [l, r, t, b] = SAFE_Q; Object.assign(sf, { l, r, t, b }); } // ?safe=左,右,上,下(確かめ用)
@@ -2711,7 +2750,7 @@ function drawMobile(now) {
   g.setTransform(d, 0, 0, d, 0, 0); g.fillStyle = '#04050b'; g.fillRect(0, 0, M.vw, M.vh);
   if (phase === 'loading' || phase === 'title') {
     const f = fitOf(); place(0, 0, f.ox, f.oy, f.k);
-    if (phase === 'loading') neonText('読み込み中…', W / 2, H / 2, C.sub, 24); else drawTitle(now);
+    if (phase === 'loading') drawLoading(H / 2); else drawTitle(now);
     g.setTransform(1, 0, 0, 1, 0, 0); return;
   }
   // フィールド
@@ -2764,7 +2803,7 @@ function drawPortrait(now) {
   g.setTransform(d, 0, 0, d, 0, 0); g.fillStyle = '#04050b'; g.fillRect(0, 0, M.vw, M.vh);
   if (phase === 'loading' || phase === 'title') {
     const f = fitOf(); place(0, 0, f.ox, f.oy, f.k);
-    if (phase === 'loading') neonText('読み込み中…', W / 2, H / 2, C.sub, 24); else drawTitle(now);
+    if (phase === 'loading') drawLoading(H / 2); else drawTitle(now);
     g.setTransform(1, 0, 0, 1, 0, 0); return;
   }
   // タッチの部品の帯(部品は input.js が上のキャンバスに描く)
@@ -2926,7 +2965,7 @@ function neonText(text, x, y, color, size, align = 'center', weight = 'bold') {
   if (TEXT_SY !== 1) { const k = TEXT_SY; TEXT_SY = 1; g.save(); scaleAt(x, y, 1, 1 / k); neonText(text, x, y, color, size, align, weight); g.restore(); TEXT_SY = k; return; }
   g.font = `${weight} ${size}px sans-serif`; g.textAlign = align; g.textBaseline = 'middle';
   g.save();
-  g.globalCompositeOperation = 'lighter';
+  g.globalCompositeOperation = LIGHT_OP;
   g.globalAlpha *= 0.35; g.lineWidth = Math.max(4, size / 5); g.strokeStyle = color; g.lineJoin = 'round';
   g.strokeText(text, x, y);
   g.restore();
@@ -2938,7 +2977,7 @@ function bar(x, y, w, h, frac, fg, bg = 'rgba(255,255,255,0.08)', trail = null, 
   if (trail !== null && trail > frac) { rrect(x, y, w * Math.min(1, trail), h, h / 2); g.fillStyle = trailCol; g.fill(); }
   if (frac > 0) {
     rrect(x, y, Math.max(h, w * frac), h, h / 2); g.fillStyle = fg; g.fill();
-    g.save(); g.globalCompositeOperation = 'lighter'; g.globalAlpha = 0.25;
+    g.save(); g.globalCompositeOperation = LIGHT_OP; g.globalAlpha = 0.25;
     rrect(x, y, Math.max(h, w * frac), h / 2, h / 4); g.fillStyle = '#fff'; g.fill(); g.restore();
   }
 }
@@ -2953,9 +2992,10 @@ function beatPulse(t) {
 }
 
 function draw(now) {
+  retryBox = null;
   if (MOBILE.on) { drawMobile(now); return; }
   g.fillStyle = '#04050b'; g.fillRect(0, 0, W, H);
-  if (phase === 'loading') { neonText('読み込み中…', W / 2, H / 2, C.sub, 24); return; }
+  if (phase === 'loading') { drawLoading(H / 2); return; }
   if (phase === 'title') { drawTitle(now); return; }
   drawArena();
   drawParty();
@@ -2972,6 +3012,22 @@ function draw(now) {
   if (phase === 'result') drawResult();
 }
 
+// 読み込み中の字と進み(版 0.0.9 設計書 1.4)。止まっていたら、字の所に「もう一度読む」のボタンと細かい数を出す。y = 字の真ん中。使った高さを返す
+function drawLoading(y) {
+  const L = setLoading() ? job.load : null, fs = minHere(13, 12);
+  if (!L?.stuck) {
+    neonText('読み込み中…', W / 2, y, C.sub, 24);
+    if (L?.total) smallText(`音 ${L.done} / ${L.total}`, W / 2, y + 16 + fs / 2, C.sub, fs, 'center');
+    return 32 + fs;
+  }
+  const size = minHere(18, 14), w = size * 10, h = Math.max(38, minHere(0, 40));
+  retryBox = { x: W / 2 - w / 2, y: y - 14, w, h };
+  rrect(retryBox.x, retryBox.y, w, h, 8); g.fillStyle = 'rgba(53,240,255,0.22)'; g.fill(); g.strokeStyle = C.ally; g.lineWidth = 2; g.stroke();
+  smallText('もう一度読む', W / 2, retryBox.y + h / 2, '#fff', size, 'center', 'bold');
+  const sec = Math.round(L.ms / 1000);
+  smallText(L.total ? `通信 ${L.got}/${L.total}・変換 ${L.done}/${L.total}・${sec} 秒` : `譜面の通信・${sec} 秒`, W / 2, retryBox.y + h + 5 + fs / 2, C.sub, fs, 'center');
+  return h + fs + 10;
+}
 // 譜面の警告の件数(右下、黄色)
 function drawNoticeCount(x, y) {
   const n = warnCount();
@@ -2993,7 +3049,7 @@ function drawTitleBody(now) {
   // 120BPM で脈動する床
   const pulse = Math.exp(-((now * 2) % 1) * 5);
   g.drawImage(FLOOR, 100, 120, W - 200, H - 240);
-  g.save(); g.globalCompositeOperation = 'lighter'; g.globalAlpha = 0.15 + 0.25 * pulse; g.drawImage(GRID_GLOW, 100, 120, W - 200, H - 240); g.restore();
+  g.save(); g.globalCompositeOperation = LIGHT_OP; g.globalAlpha = 0.15 + 0.25 * pulse; g.drawImage(GRID_GLOW, 100, 120, W - 200, H - 240); g.restore();
   g.drawImage(VIGNETTE, 0, 0);
   glow(g, W / 2, 200, 260, 'rgba(255,61,242,0.5)', 0.25 + 0.2 * pulse);
   neonText('mgcar', W / 2, 150, C.ally, 54); // 名前(N-25、版 0.0.6)
@@ -3025,12 +3081,13 @@ function drawTitleBody(now) {
     for (const e of check.errors) y += wrapText(e.msg, W / 2, y, 820, '#ffb0bc', fz(13), fz(13) + 6) * (fz(13) + 6);
     if (want.song) { smallText(input.source === 'touch' ? 'タップで読み直す' : 'Enter / Z / クリックで読み直す', W / 2, y, C.text, fz(13), 'center', 'bold'); y += fz(13) + 8; }
   } else if (setLoading()) {
-    neonText('読み込み中…', W / 2, y + 12, C.sub, 24); y += 44;
+    y += drawLoading(y + 12);
   } else {
     g.globalAlpha = 0.6 + 0.4 * pulse;
     neonText(input.source === 'touch' ? 'タップで開始' : 'Enter / Z / クリックで開始', W / 2, y + 12, C.gold, 24);
     g.globalAlpha = 1; y += 44;
   }
+  if (setLoading() && MOBILE.on) return; // 横向きのスマホは下が狭いので、読み込みの間は進みだけ(版 0.0.9)
   y += wrapText(`offset ${CONFIG.offsetMs}ms${CONFIG.offBeatMode === 'A' ? '  ・ 拍外モード A' : CONFIG.offBeatMode === 'B' ? '  ・ 前の方式(ノリ)' : ''}${CONFIG.mpBeatCap === 0 && CONFIG.mpRegenPerSec === 0 ? '  ・ MP A 案' : ''}${CONFIG.mpPerBeat === 0 ? '  ・ 刻み MP なし' : ''}${CONFIG.mute ? '  ・ MUTE(音なし、M で入 / 切)' : '  ・ M で音を消す'}`, W / 2, y, 820, C.sub, fz(13), fz(13) + 5) * (fz(13) + 5);
   if (chart?.tapSource && !MOBILE.on) y += wrapText(`ノーツ:${chart.tapSource === 'ch13' ? '譜面(休みあり)' : 'グリッド(4 分・8 分の拍すべて)'}  ・  無線イヤホンでは音が遅れるので [ ] で合わせる`, W / 2, y, 820, C.sub, fz(12), fz(12) + 5) * (fz(12) + 5); // 横向きのスマホは文字が大きく下に入らないので出さない(T30b)
   if (IOS && !STANDALONE) wrapText('ホーム画面に追加すると広い画面で遊べます(共有 → ホーム画面に追加)', W / 2, y, 820, C.gold, fz(13), fz(13) + 5, 'center', 'bold');
@@ -3065,7 +3122,7 @@ function drawTitlePortrait(pulse) {
     for (const e of check.errors) y += wrapText(e.msg, W / 2, y, 440, '#ffb0bc', 13, 18) * 18;
     if (want.song) { smallText('タップで読み直す', W / 2, y, C.text, minHere(13, 12), 'center', 'bold'); y += 22; }
   } else if (setLoading()) {
-    neonText('読み込み中…', W / 2, y + 6, C.sub, 24); y += 44;
+    y += drawLoading(y + 6);
   } else {
     g.globalAlpha = 0.6 + 0.4 * pulse; neonText('タップで開始', W / 2, y + 6, C.gold, 24); g.globalAlpha = 1; y += 44;
   }
@@ -3158,17 +3215,17 @@ function drawParty() {
 function drawFloorBase(sec, pulse, tk) {
   if (!drawFill(g, 'arena', 0, 0, FIELD.w, FIELD.h)) g.drawImage(FLOOR, 0, 0);
   if (lowCam()) { g.save(); g.strokeStyle = 'rgba(110,140,220,0.55)'; g.lineWidth = 2 / S.cam.zoom; g.beginPath(); g.moveTo(0, FIELD.h); g.lineTo(FIELD.w, FIELD.h); g.moveTo(0, 0); g.lineTo(FIELD.w, 0); g.stroke(); g.restore(); } // 下と上の端より先は暗いまま、端に細い線(D170・D183)
-  g.save(); g.globalCompositeOperation = 'lighter';
+  g.save(); g.globalCompositeOperation = LIGHT_OP;
   g.globalAlpha = 0.06 + (sec ? 0.3 : 0.16) * pulse; g.drawImage(GRID_GLOW, 0, 0);
   g.restore();
-  if (turnFx() && tk > 0) { g.save(); g.globalCompositeOperation = 'lighter'; g.globalAlpha = tk * ((sec ? 0.45 : 0.3) + (sec ? 0.45 : 0.35) * pulse); g.drawImage(GRID_GLOW, 0, 0); g.restore(); }
+  if (turnFx() && tk > 0) { g.save(); g.globalCompositeOperation = LIGHT_OP; g.globalAlpha = tk * ((sec ? 0.45 : 0.3) + (sec ? 0.45 : 0.35) * pulse); g.drawImage(GRID_GLOW, 0, 0); g.restore(); }
 }
 // 番・区間・貯めの色を四角 (x, y, w, h) に重ねる(平らなカメラは窓全体、寝たカメラは床の板と空)
 function drawTints(x, y, w, h, sec, chg, pulse, tk) {
   if (!turnFx()) { if (sec) { g.fillStyle = `rgba(255,61,242,${0.07 + 0.06 * pulse})`; g.fillRect(x, y, w, h); } }
   else if (tk > 0) {
     // こちらの番:一気に明るく。床の格子がシアンに光って拍ごとに脈打つ、奥にレモン色の光の筋。サビはさらに強く(紫の背景はやめた)
-    g.save(); g.globalCompositeOperation = 'lighter';
+    g.save(); g.globalCompositeOperation = LIGHT_OP;
     g.globalAlpha = 1; g.fillStyle = `rgba(63,240,255,${(sec ? 0.08 : 0.05) * tk})`; g.fillRect(x, y, w, h);
     const gr = g.createLinearGradient(x, y + h, x + w, y);
     gr.addColorStop(0.3, 'rgba(246,255,122,0)'); gr.addColorStop(0.5, `rgba(246,255,122,${(sec ? 0.16 : 0.08) * tk})`); gr.addColorStop(0.7, 'rgba(246,255,122,0)');
@@ -3276,7 +3333,7 @@ function drawTiltFloor(T, t, beat, sec, chg, pulse, tk) {
       g.fillStyle = gr; g.fillRect(0, top, VIEW.w, yA - top);
     }
   }
-  if (yh > 0 && yh < VIEW.h) { g.save(); g.globalCompositeOperation = 'lighter'; g.fillStyle = 'rgba(255,90,200,0.45)'; g.fillRect(0, yh - 1, VIEW.w, 2); g.restore(); } // 水平線の光の線
+  if (yh > 0 && yh < VIEW.h) { g.save(); g.globalCompositeOperation = LIGHT_OP; g.fillStyle = 'rgba(255,90,200,0.45)'; g.fillRect(0, yh - 1, VIEW.w, 2); g.restore(); } // 水平線の光の線
 }
 // ダメージの数字(寝たカメラ):出る所を写して、窓の座標で端に寄せる。ボスが外の時はボスの向きの端(D247)
 function drawPopupsTilt(T, t, bossIn) {
@@ -3394,7 +3451,7 @@ function drawArena() {
   const edge = hk > 0 ? C.danger : endK > 0 ? mixColor('#b26bff', C.ally, endK) : tkE > 0.3 ? C.ally : tkE < -0.3 ? '#b26bff' : sec ? C.boss : chg ? C.charge : '#2a3d7a';
   if (endK > 0 && hk <= 0) { // 縁の内側にシアンの帯が端から広がる(太さ 0 → 22 px)
     const wv = 22 * endK;
-    g.save(); g.globalCompositeOperation = 'lighter';
+    g.save(); g.globalCompositeOperation = LIGHT_OP;
     for (const [x0, y0, w0, h0, gx0, gy0, gx1, gy1] of [[ARENA.x, ARENA.y, VIEW.w, wv, 0, ARENA.y, 0, ARENA.y + wv], [ARENA.x, ARENA.y + VIEW.h - wv, VIEW.w, wv, 0, ARENA.y + VIEW.h, 0, ARENA.y + VIEW.h - wv], [ARENA.x, ARENA.y, wv, VIEW.h, ARENA.x, 0, ARENA.x + wv, 0], [ARENA.x + VIEW.w - wv, ARENA.y, wv, VIEW.h, ARENA.x + VIEW.w, 0, ARENA.x + VIEW.w - wv, 0]]) {
       const gr = g.createLinearGradient(gx0, gy0, gx1, gy1); gr.addColorStop(0, `rgba(63,240,255,${0.45 * endK})`); gr.addColorStop(1, 'rgba(63,240,255,0)');
       g.fillStyle = gr; g.fillRect(x0, y0, w0, h0);
@@ -3403,7 +3460,7 @@ function drawArena() {
   }
   const ew = tkE > 0.3 ? 12 : 6, ew2 = tkE > 0.3 ? 3 : 1.5;
   rrect(ARENA.x, ARENA.y, VIEW.w, VIEW.h, 4);
-  g.save(); g.globalCompositeOperation = 'lighter';
+  g.save(); g.globalCompositeOperation = LIGHT_OP;
   g.strokeStyle = edge; g.globalAlpha = 0.25 + 0.35 * pulse; g.lineWidth = ew; g.stroke();
   g.globalAlpha = 0.9; g.lineWidth = ew2; g.stroke();
   g.restore();
@@ -3730,7 +3787,7 @@ function drawPlayer(t, pulse, locked, part = 'all') {
     const lockNow = accentLocked(t), dim = lockNow ? 0.6 : 1; // アクセント禁止の間はリングを灰色にはっきり(ui 3、N7)
     g.save();
     if (lockNow) { g.strokeStyle = '#8a90a3'; g.globalAlpha = 0.85; g.lineWidth = 2.5; g.beginPath(); g.arc(p.x, p.y, 24, 0, Math.PI * 2); g.stroke(); }
-    g.globalCompositeOperation = 'lighter';
+    g.globalCompositeOperation = LIGHT_OP;
     const ct = comboTier(S.combo); // コンボの段ごとにリングを明るく(D119)
     if (!lockNow) { g.strokeStyle = C.ally; g.globalAlpha = Math.min(1, 0.12 + 0.08 * ct + (0.45 + 0.08 * ct) * qp); g.lineWidth = 1.5 + 1.5 * qp + 0.4 * ct; g.beginPath(); g.arc(p.x, p.y, 24, 0, Math.PI * 2); g.stroke(); }
     // アクセントを取った瞬間はリングがレモン色に強く光る(N1)
@@ -3806,7 +3863,7 @@ function drawTelegraph(a, prog, remain, pulse) {
     g.fillStyle = `rgba(255,70,20,${0.06 + 0.14 * prog + 0.06 * blink})`; g.fillRect(0, 0, FIELD.w, FIELD.h);
     g.save(); g.translate(G.tx, G.ty); g.rotate(G.ang);
     g.fillStyle = `rgba(63,240,255,${0.16 + 0.1 * pulse})`; g.fillRect(0, -d.width / 2, d.length, d.width);
-    g.globalCompositeOperation = 'lighter';
+    g.globalCompositeOperation = LIGHT_OP;
     g.strokeStyle = C.ally; g.lineWidth = 6; g.globalAlpha = 0.3; g.strokeRect(0, -d.width / 2, d.length, d.width);
     g.globalAlpha = 1; g.lineWidth = 2; g.strokeRect(0, -d.width / 2, d.length, d.width);
     // 安全地帯へ流れる矢印
@@ -3834,7 +3891,7 @@ function drawTelegraph(a, prog, remain, pulse) {
   drawShape(a, `rgba(255,90,30,${0.12 + 0.3 * prog})`, null, Math.max(0.02, prog));
   // 発光する縁。太さはダメージで 3 段(20 未満 2 px / 20〜39 4 px / 40〜 6 px、ui 5)
   const edgeW = d.damage >= 40 ? 6 : d.damage >= 20 ? 4 : 2;
-  g.save(); g.globalCompositeOperation = 'lighter';
+  g.save(); g.globalCompositeOperation = LIGHT_OP;
   g.globalAlpha = 0.18 + 0.25 * blink; drawShape(a, null, C.warn, 1, edgeW + 6);
   g.globalAlpha = 0.9; drawShape(a, null, '#ffb060', 1, edgeW);
   g.restore();
@@ -4532,7 +4589,7 @@ window.__mock = {
   queueInput(type, t = songTimeAt(performance.now())) { inputQueue.push({ t, order: { attack: 0, attackUp: 0.5, up: 1, down: 2 }[type], type }); },
   get check() { return check; },
   get set() { return { want: { ...want }, cur: cur?.id ?? null, loading: setLoading(), ready: job?.set?.id ?? null, jobNo, lastPlayed, free: SONG_FREE }; }, stepSong, // 曲の組(版 0.0.8、確かめ用)
-  get fx() { return fx; }, get perf() { return { fps: fpsAvg, drawMs }; },
+  get fx() { return fx; }, get perf() { return { fps: fpsAvg, drawMs, gap: perfStat() }; }, get load() { return setLoading() ? { total: job.load.total, got: job.load.got, done: job.load.done, ms: job.load.ms, stuck: job.load.stuck, box: retryBox } : null; },
   mobileLayout() { return MOBILE.on ? { ...(MOBILE.portrait ? portraitParts() : mobileParts()), vw: MOBILE.vw, vh: MOBILE.vh, s: MOBILE.s, gutter: MOBILE.gutter, safe: MOBILE.safe, portrait: MOBILE.portrait, view: { ...VIEW } } : null; }, // スマホの配置(確かめ用)
   get orient() { return MOBILE.on ? (MOBILE.portrait ? 'portrait' : 'landscape') : 'pc'; }, portraitGeom, PORTRAIT,
   get unlock() { return { n: unlockN, open: openDiffs(), pending: pendingUnlock, fx: unlockFx, urlDiff: URL_DIFF }; }, goTitle, // 難易度を順に開ける(T32、確かめ用)

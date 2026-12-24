@@ -4,7 +4,7 @@
 //   source = 'keyboard' | 'touch' | 'mouse'。tap の info = { x, y }(キャンバスの座標)
 // 移動は getMove() で { x, y }(長さ 0〜1)。キーボードは長さ 1、ジョイスティックは強さつき。
 // タッチの部品(浮くジョイスティック・攻撃エリア・アビリティボタン・❚❚)は画面全体に重ねたキャンバスに描く。
-import { BINDINGS } from './config.js';
+import { BINDINGS, phoneDpr } from './config.js';
 
 const JOY_R = 60, JOY_DEAD = 0.15, ABIL_D = 88, PAUSE_S = 44, NARROW = 120;
 const ls = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch { return null; } return null; };
@@ -151,7 +151,7 @@ export class Input {
   // hints = 移動・攻撃の場所の説明を出すか(曲の最初の数秒だけ。レーンに重なるため)
   // cue = アビリティの合図(main.js の abilityCue):{ glow 0〜1, text, big }(D173)
   draw(playing, hints = false, cue = null) {
-    const ov = this.ov, dpr = window.devicePixelRatio || 1, vw = window.innerWidth, vh = window.innerHeight;
+    const ov = this.ov, dpr = this.fieldRect ? phoneDpr() : window.devicePixelRatio || 1, vw = window.innerWidth, vh = window.innerHeight;
     if (ov.width !== Math.round(vw * dpr) || ov.height !== Math.round(vh * dpr)) { ov.width = Math.round(vw * dpr); ov.height = Math.round(vh * dpr); }
     const g = this.og;
     g.setTransform(dpr, 0, 0, dpr, 0, 0);

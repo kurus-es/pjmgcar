@@ -2,6 +2,9 @@
 // 発光は shadowBlur を使わず、事前に作った放射グラデーションの画像を加算合成で重ねる(軽い)。
 // 時間は実時間(秒)で進める。座標はフィールド内座標。
 
+// 光の重ね描き(加算合成)。?glow=0 でふつうの重ね方にする(iPhone の重さの確かめ用、版 0.0.9 設計書 2.3)
+export const LIGHT_OP = new URLSearchParams(globalThis.location?.search || '').get('glow') === '0' ? 'source-over' : 'lighter';
+
 const glowCache = new Map();
 export function glowTex(color) {
   let c = glowCache.get(color);
@@ -21,7 +24,7 @@ export function glowTex(color) {
 // 加算合成で光の玉を置く
 export function glow(g, x, y, r, color, alpha = 1) {
   const prevOp = g.globalCompositeOperation, prevA = g.globalAlpha;
-  g.globalCompositeOperation = 'lighter';
+  g.globalCompositeOperation = LIGHT_OP;
   g.globalAlpha = prevA * alpha;
   g.drawImage(glowTex(color), x - r, y - r, r * 2, r * 2);
   g.globalCompositeOperation = prevOp;
@@ -73,7 +76,7 @@ export class Fx {
   drawWorld(g, proj = null) {
     if (proj) { this.drawWorldProj(g, proj); return; }
     g.save();
-    g.globalCompositeOperation = 'lighter';
+    g.globalCompositeOperation = LIGHT_OP;
     for (const b of this.beams) {
       const k = b.life / b.max;
       g.globalAlpha = k;
@@ -104,7 +107,7 @@ export class Fx {
   // 寝たカメラの時:線は両端を、輪は床の楕円に、粒は真ん中を写して近さの大きさで
   drawWorldProj(g, proj) {
     g.save();
-    g.globalCompositeOperation = 'lighter';
+    g.globalCompositeOperation = LIGHT_OP;
     for (const b of this.beams) {
       const p1 = proj(b.x1, b.y1), p2 = proj(b.x2, b.y2);
       if (!p1.ok || !p2.ok) continue;

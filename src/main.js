@@ -3013,11 +3013,11 @@ function draw(now) {
 }
 
 // 読み込み中の字と進み(版 0.0.9 設計書 1.4)。止まっていたら、字の所に「もう一度読む」のボタンと細かい数を出す。y = 字の真ん中。使った高さを返す
-function drawLoading(y) {
+function drawLoading(y) { // 3 秒を超えたら届いた量も出す(まざって届く遅い回線では、本数が長く動かないため)
   const L = setLoading() ? job.load : null, fs = minHere(13, 12);
   if (!L?.stuck) {
     neonText('読み込み中…', W / 2, y, C.sub, 24);
-    if (L?.total) smallText(`音 ${L.done} / ${L.total}`, W / 2, y + 16 + fs / 2, C.sub, fs, 'center');
+    if (L?.total) smallText(`音 ${L.done} / ${L.total}${L.ms > 3000 ? `・${(L.bytes / 1e6).toFixed(1)} MB` : ''}`, W / 2, y + 16 + fs / 2, C.sub, fs, 'center');
     return 32 + fs;
   }
   const size = minHere(18, 14), w = size * 10, h = Math.max(38, minHere(0, 40));
@@ -4589,7 +4589,7 @@ window.__mock = {
   queueInput(type, t = songTimeAt(performance.now())) { inputQueue.push({ t, order: { attack: 0, attackUp: 0.5, up: 1, down: 2 }[type], type }); },
   get check() { return check; },
   get set() { return { want: { ...want }, cur: cur?.id ?? null, loading: setLoading(), ready: job?.set?.id ?? null, jobNo, lastPlayed, free: SONG_FREE }; }, stepSong, // 曲の組(版 0.0.8、確かめ用)
-  get fx() { return fx; }, get perf() { return { fps: fpsAvg, drawMs, gap: perfStat() }; }, get load() { return setLoading() ? { total: job.load.total, got: job.load.got, done: job.load.done, ms: job.load.ms, stuck: job.load.stuck, box: retryBox } : null; },
+  get fx() { return fx; }, get perf() { return { fps: fpsAvg, drawMs, gap: perfStat() }; }, get load() { return setLoading() ? { total: job.load.total, got: job.load.got, done: job.load.done, bytes: job.load.bytes, ms: job.load.ms, stuck: job.load.stuck, box: retryBox } : null; },
   mobileLayout() { return MOBILE.on ? { ...(MOBILE.portrait ? portraitParts() : mobileParts()), vw: MOBILE.vw, vh: MOBILE.vh, s: MOBILE.s, gutter: MOBILE.gutter, safe: MOBILE.safe, portrait: MOBILE.portrait, view: { ...VIEW } } : null; }, // スマホの配置(確かめ用)
   get orient() { return MOBILE.on ? (MOBILE.portrait ? 'portrait' : 'landscape') : 'pc'; }, portraitGeom, PORTRAIT,
   get unlock() { return { n: unlockN, open: openDiffs(), pending: pendingUnlock, fx: unlockFx, urlDiff: URL_DIFF }; }, goTitle, // 難易度を順に開ける(T32、確かめ用)

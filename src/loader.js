@@ -55,6 +55,7 @@ export class Loading {
   constructor(signal) {
     this.signal = signal;
     this.total = 0; this.got = 0; this.done = 0; // 音の数・届いた数・変換できた数
+    this.bytes = 0; // 届いた量(ファイルごとの一番多く届いた量の合計。読み直しても減らない)
     this.ms = 0; this.quiet = 0; this.silent = 0; // 始めてから・最後に進んでから・どれかの通信に最後に何か届いてから
     this.tries = new Set(); // 今している通信
     this.lost = new Set(); // 読み直しも尽きて「もう一度読む」を待つ物
@@ -103,7 +104,7 @@ export class Loading {
     this.signal.addEventListener('abort', bye, { once: true });
     const off = onBeat((dt) => { t.idle += dt; if (Math.min(t.idle, this.silent) >= LOAD.quietMs) t.stop(new Error(`${LOAD.quietMs / 1000} 秒何も届かない`)); });
     this.tries.add(t);
-    const arrived = (bytes) => { t.idle = this.silent = 0; t.size = bytes; if (bytes > seen.bytes) { seen.bytes = bytes; this.step(); } };
+    const arrived = (bytes) => { t.idle = this.silent = 0; t.size = bytes; if (bytes > seen.bytes) { this.bytes += bytes - seen.bytes; seen.bytes = bytes; this.step(); } };
     const read = async () => {
       const res = await fetch(url, first ? { signal: ac.signal } : { signal: ac.signal, cache: 'reload' }); // 読み直しは、途中で切れた控えを使わない
       t.idle = this.silent = 0;

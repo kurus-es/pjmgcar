@@ -320,7 +320,7 @@ function newState() {
       beats: 0, accents: 0, accentTotal: bonusNotes.length, offs: 0, doubles: 0, locked: 0, merged: 0,
       releases: { just: 0, quarter: 0, loose: 0, bonus: 0 }, maxN: 0, hurt: 0,
       bonus: { total: 0, pressed: 0, released: 0, dmg: [] }, // ボーナスノーツ(D189):数・押せた・◎ で離せた・1 回ごとの与ダメ
-      stock: { hit: 0, miss: 0, auto: 0, zoneExit: 0, spent: 0, spentZone: 0, fumbles: 0, stockDmg: 0, zoneDmg: 0, zoneEmpty: 0, zoneTail: 0, autoDmg: 0, mpSpent: 0, mpDmg: 0, keepMiss: 0, keep: {} }, // ストック(T30):増えた(合わせた・見逃した・自動・区域を出た)・使った(区域の外 / 中)・ファンブル・ダメージ
+      stock: { hit: 0, miss: 0, auto: 0, zoneExit: 0, spent: 0, spentZone: 0, fumbles: 0, stockDmg: 0, zoneDmg: 0, zoneEmpty: 0, zoneEmptyDmg: 0, zoneTail: 0, autoDmg: 0, mpSpent: 0, mpDmg: 0, keepMiss: 0, keep: {} }, // ストック(T30):増えた(合わせた・見逃した・自動・区域を出た)・使った(区域の外 / 中)・ファンブル・ダメージ
       devs: [], // 当たった攻撃の符号つきのずれ(秒。負 = 早い = FAST)
       multSum: 0, multCount: 0, // 攻撃の判定ごとの倍率の平均用
       mInc: { 1: 0, 2: 0, 4: 0 }, // m の増え方ごとの回数(+1 連打ミス / +2 強 / +4 最強)
@@ -1379,7 +1379,7 @@ function processInputs() {
   for (const inp of inputQueue) {
     if (inp.t < -CONFIG.windowBeat) continue; // リードイン中は無視(曲頭の拍の早押しだけは受ける)
     if (inp.type === 'attack') onAttack(inp.t);
-    else if (inp.type === 'moveTap') { const r = onAttack(inp.t, true); if (r && r.kind !== 'moveNone' && r.kind !== 'merged' && r.kind !== 'zoneEmpty') input.ripple(inp.x, inp.y); } // 波紋は叩きになった時だけ
+    else if (inp.type === 'moveTap') { const r = onAttack(inp.t, true); if (r && r.kind !== 'moveNone' && r.kind !== 'merged') input.ripple(inp.x, inp.y); } // 波紋は叩きになった時だけ
     else if (inp.type === 'attackUp') onAttackUp(inp.t);
     else if (inp.type === 'up') onAbilityUp(inp.t);
     else onAbilityDown(inp.t);
@@ -1517,9 +1517,13 @@ function judgeAttack(t, move = false) {
   S.mergeFrom = Math.max(S.mergeFrom, t); // 遅れて届いた移動の側のタップで前へ戻さない
   stockTick(t);
   const zone = inZone(t), zk = zone ? CONFIG.stockNoteBonus : 1; // 連打区域の中でノーツに合わせたら × 1.5(D208)
-  // 区域の中は押すたびに min(A, 残り) を使い、攻撃力 = 1 発 × 使った数(D217)。残りは区域に入った時の N から(区域の中で増えた分は次へ)。0 なら何もしない
+  // 区域の中は押すたびに min(A, 残り) を使い、攻撃力 = 1 発 × 使った数(D217)。残りは区域に入った時の N から(区域の中で増えた分は次へ)。0 なら小さな攻撃(下)
   const zs = zone ? zoneAt(t) : null, zoneK = zs ? Math.min(zs.A, zs.left, S.stock) : 1, zoneMul = zs ? zoneK * CONFIG.zoneScale : 1; // 攻撃力 = 1 発 × 使った数 × zoneScale(D220)
-  if (zs && zoneK <= 0) { S.stats.stock.zoneEmpty++; return { kind: 'zoneEmpty', d: NaN }; }
+  if (zs && zoneK <= 0) { // ストック 0:倍率などをかけない小さな攻撃だけ。コンボ・ノーツ・ストック・MP は変えない(版 0.0.10、N-42)
+    const dmg = dealDamage(CONFIG.baseDamage * CONFIG.zoneEmptyCoef);
+    S.stats.stock.zoneEmpty++; S.stats.stock.zoneEmptyDmg += dmg; S.stats.stock.zoneDmg += dmg;
+    return { kind: 'zoneEmpty', d: NaN, dmg };
+  }
   const zoneSpend = (dmg) => { if (!zs) return; S.stock -= zoneK; zs.left -= zoneK; zs.used += zoneK; zs.presses++; zs.dmg += dmg || 0; S.stats.stock.spentZone += zoneK; };
   const W = CONFIG.windowBeat, WA = CONFIG.windowAccent;
   let grid = nearestTap(t) || { note: null, d: Infinity }, acc = nearestAccent(t);
@@ -1791,6 +1795,9 @@ function promoteCharge(t, lag = 0) {
   const ph = chargeAt(t);
   if (ph && !ph.phaseShot) { c.kind = 'phase'; c.phase = ph; }
 }
+// アビリティの威力の割合 = MP ÷ 40(上限 1。版 0.0.10、N-44)
+const mpRatio = () => Math.min(1, S.mp / CONFIG.abilityCost);
+const phaseMul = (r = mpRatio()) => (CONFIG.phaseChargeBase + S.mp * CONFIG.phaseChargePerMp) * r; // 貯めフェーズ:0.5〜1.5 倍に、さらに割合
 function takeSlot(x) { x.used = true; S.stats.bonus.pressed++; }
 // リリース
 function abilityUp(t) {
@@ -1798,6 +1805,7 @@ function abilityUp(t) {
   if (S.abilWait) { S.abilWait = null; return { kind: 'ignored' }; } // 頭より前に離した:何も起きない
   const c = S.charging;
   if (!c) return { kind: 'ignored' };
+  autoTakeUpTo(t); const ratio = mpRatio(); // 割合は離した時の MP で(この下で取る 1 拍先までのノーツの MP は入れない。N-44)
   autoTakeUpTo(t + 60 / chart.tempo.bpmAt(Math.max(0, t))); // 離す時の 1 拍後までの右ノーツも取る(D207「前後 1 拍」)
   S.charging = null;
   const sc = CONFIG.releaseScale, W = CONFIG.windowBeat * sc; // リリースの窓 = 140 ms
@@ -1821,10 +1829,10 @@ function abilityUp(t) {
   }
   let mpFactor = 1;
   const mpBefore = S.mp;
-  if (c.kind === 'phase') { mpFactor = CONFIG.phaseChargeBase + S.mp * CONFIG.phaseChargePerMp; S.mp = 0; c.phase.phaseShot = true; }
-  else if (c.kind === 'bonus') { if (CONFIG.bonusMpCost > 0) { const used = Math.min(S.mp, CONFIG.bonusMpCost); mpFactor = 0.5 + used / 60; S.mp -= used; } if (kind === 'bonus') addMp(CONFIG.bonusMpGain); } // D194:MP を使わず × 1.0、◎ で離せたら MP +8
+  if (c.kind === 'phase') { mpFactor = phaseMul(ratio); S.mp = 0; c.phase.phaseShot = true; }
+  else if (c.kind === 'bonus') { mpFactor = ratio; if (CONFIG.bonusMpCost > 0) { const used = Math.min(S.mp, CONFIG.bonusMpCost); mpFactor *= 0.5 + used / 60; S.mp -= used; } if (kind === 'bonus') addMp(CONFIG.bonusMpGain); } // D194:MP は使わない。◎ で離せたら MP +10(弱めない)。威力は割合(N-44)
   else { // 貯めの間にノーツ外の守りで MP を使って費用に足りなくなった分だけ弱める(V008-9 の指摘 2)。?offkeep=off では前のまま
-    if (offKeepOn()) mpFactor = Math.min(1, S.mp / CONFIG.abilityCost);
+    if (offKeepOn()) mpFactor = ratio;
     S.mp = Math.max(0, S.mp - CONFIG.abilityCost);
   }
   // リリースの拍外:ノーツ外方式ではノーツ外にしない(m もコンボも変わらない。D93)。前の方式は攻撃の拍外と同じ罰
@@ -1832,8 +1840,8 @@ function abilityUp(t) {
   else { bumpCombo(); S.groove++; S.stats.releaseGrades[grade]++; } // リリースもノリは刻みと同じ扱い(combat 3.3)
   S.stats.releases[kind] = (S.stats.releases[kind] || 0) + 1;
   const sec = inSection(t) ? CONFIG.sectionRate : 1;
-  // 押している間に自動で取った右ノーツ:1 つにつき 基礎 × GREAT の係数 × 拍の強さ を上乗せ(倍率・区間は離した時の値、D207)
-  const autoAdd = (c.auto || []).reduce((a, w) => a + CONFIG.baseDamage * CONFIG.gradeCoef.GREAT * w * mult() * sec, 0);
+  // 押している間に自動で取った右ノーツ:1 つにつき 基礎 × GREAT の係数 × 拍の強さ を上乗せ(倍率・区間は離した時の値、D207)。MP の割合もかける(N-44)
+  const autoAdd = (c.auto || []).reduce((a, w) => a + CONFIG.baseDamage * CONFIG.gradeCoef.GREAT * w * mult() * sec * ratio, 0);
   const dmg = dealDamage(CONFIG.baseDamage * rate * mult() * sec * mpFactor + autoAdd, kind === 'just' || kind === 'bonus' ? C.pink : kind === 'quarter' ? C.violet : '#aaa');
   if (autoAdd > 0) S.stats.stock.autoDmg += Math.round(autoAdd);
   if (c.kind === 'bonus') { if (kind === 'bonus') S.stats.bonus.released++; S.stats.bonus.dmg.push({ at: Math.round(t * 100) / 100, kind, dmg, mpFactor: Math.round(mpFactor * 1000) / 1000 }); }
@@ -1926,7 +1934,8 @@ function showAttack(r, t) {
   else if (r.kind === 'beat') { setFoot(r.grade, GRADE_COL[r.grade], r.d); audio?.sfx('hit'); fxHit(r.quarter ? 'quarter' : 'eighth', r.grade); if (!r.zoneK && r.grade !== 'GOOD') bossSquash(0.03); if (r.counter && r.counter !== 'pending') showCounter(r.counter); }
   else if (r.kind === 'stock') { if (!JUDGE_MIN) S.foot = { text: r.zone ? `×${S.stock}` : r.mp ? 'MP' : 'STOCK', color: C.gold, at: S.t, fs: '' }; audio?.sfx('hit'); fxHit('eighth', 'GOOD'); if (!r.zoneK) bossSquash(0.05, 3, 2); }
   else if (r.kind === 'keepMiss') { if (!JUDGE_MIN) S.foot = { text: 'MISS', color: '#9aa0b0', at: S.t, fs: '' }; audio?.sfx('miss'); } // N-34(0.0.8):撃破後・使える物なし。コンボは切らない
-  else if (r.kind === 'zoneEmpty' || r.kind === 'zoneTail') { /* 区域の中でストック 0(D208)・区域の名残(D250):何もしない */ }
+  else if (r.kind === 'zoneEmpty') { audio?.sfx('hit'); fxHit('eighth', 'GOOD'); S.popups[S.popups.length - 1].size = 12; } // 区域の中でストック 0:小さい数字と当たりの光だけ(N-42)
+  else if (r.kind === 'zoneTail') { /* 区域の名残(D250):何もしない */ }
   else if (r.kind === 'green') { setFoot(r.grade, GRADE_COL[r.grade], r.d); audio?.sfx('hit'); fxHit('quarter', r.grade); if (r.counter && r.counter !== 'pending') showCounter(r.counter); }
   else { S.foot = { text: r.fumble ? 'FUMBLE' : `OFF ${OFF_REASON[r.reason] || ''}`.trim(), color: r.fumble ? '#ff8aa0' : '#9aa0b0', at: S.t, fs: '' }; audio?.sfx('miss'); fxHit('miss'); if (CONFIG.offBeatMode === 'notes') S.comboBreakAt = S.t; }
   return r;
@@ -2968,7 +2977,7 @@ function drawHpMpBand(R) {
   const ph = chargeAt(t), charging = (ph && !ph.phaseShot) || S.charging?.kind === 'phase';
   const mx = R.x + half + pad;
   hudLabel('MP', mx, cy, C.mp);
-  const tail = charging ? `×${(CONFIG.phaseChargeBase + S.mp * CONFIG.phaseChargePerMp).toFixed(2)}` : mpReady ? 'READY' : '';
+  const tail = charging ? `×${phaseMul().toFixed(2)}` : mpReady ? 'READY' : '';
   g.font = 'bold 12px sans-serif';
   const numText = `${Math.floor(S.mp)}`, tw = g.measureText(numText).width + (tail ? g.measureText(tail).width + 6 : 0);
   const mbx = mx + lw, mbw = Math.max(30, R.x + R.w - pad - tw - 8 - mbx);
@@ -3142,7 +3151,7 @@ function drawTitleBody(now) {
   const lines = MOBILE.on ? touchLines('画面') : [
     ['十字キー / WASD', '移動。オレンジの予兆を避ける'],
     ['Z / Space / J', '攻撃。棒が真ん中の枠に重なったら押す'],
-    ['X / K 長押し→離す', 'アビリティ(MP 40)。ピンクのボーナスは MP 0 でも'],
+    ['X / K 長押し→離す', 'アビリティ(MP 40)。MP が足りないと、その分弱くなる'],
     tempoNew() ? ['敵の番', '避ける。レーンは緑だけ(押さなくてよい・避けて押すと強い)'] : ['緑のノーツ', '左から薄く来る。押さなくてよい(避けて押すと強い)'], // T33(D230)
     ['ストック ×12', '右のノーツで +1(見逃しても)。外した押し・黄色い連打区域で使う'], // T30b
     ['Esc ・ R ・ [ / ]', '一時停止 ・ リトライ ・ オフセット ±5ms'],
@@ -3196,7 +3205,7 @@ function drawSongRow() {
 // タッチの操作の説明(縦・横のタイトルで共通)。area = 触れる場所の名前(縦は下の帯だけ、横は画面全体)。「左右反対」なら左右を入れ替える
 function touchLines(area) {
   const [mv, at] = input.swap ? ['右', '左'] : ['左', '右'];
-  return [['移動', `${area}の${mv}半分(軽いタップは叩き)`], ['攻撃', `${area}の${at}半分。棒が真ん中の枠で叩く`], ['アビリティ', '左右の丸を長押し → 離す(MP 40)'], ['', 'ピンクのボーナスは MP 0 でも'], tempoNew() ? ['敵の番', '避ける。緑だけ(押さなくてよい)'] : ['緑のノーツ', '左から薄く。押さなくてよい'], ['ストック', '右のノーツで +1。外した押しで使う']]; // T29c・T30b
+  return [['移動', `${area}の${mv}半分(軽いタップは叩き)`], ['攻撃', `${area}の${at}半分。棒が真ん中の枠で叩く`], ['アビリティ', '左右の丸を長押し → 離す(MP 40)'], ['', 'MP が足りないと、その分弱くなる'], tempoNew() ? ['敵の番', '避ける。緑だけ(押さなくてよい)'] : ['緑のノーツ', '左から薄く。押さなくてよい'], ['ストック', '右のノーツで +1。外した押しで使う']]; // T29c・T30b
 }
 // 縦のタイトルの下半分:タッチの操作の説明(キーボードの説明の代わり)と、長い行の折り返し
 function drawTitlePortrait(pulse) {
@@ -4139,7 +4148,8 @@ function abilityCue(t) {
   if (t - S.mpFailAt < 0.6 && t >= S.mpFailAt) { text = 'MP 40'; kbt = 'mp'; big = false; }
   const block = t >= S.abilBlockAt ? Math.max(0, 1 - (t - S.abilBlockAt) / 0.3) : 0; // 敵の番で押せない(版 0.0.9、N-43)
   if (block > 0) kbt = 'block';
-  return (S.abilCue = { glow: glowK, text, kb: kbt, big, burst, key: kb, block, blockColor: '#b26bff' });
+  const pct = ready ? '' : `${Math.floor(100 * mpRatio())}%`; // 今離した時の威力の割合。足りない時だけ(N-44)
+  return (S.abilCue = { pct, glow: glowK, text, kb: kbt, big, burst, key: kb, block, blockColor: '#b26bff' });
 }
 
 // ---------- 下のリズムレーン:的は真ん中、ノーツは左右から縦の棒で流れる(ui 4 章、D178〜D181)----------
@@ -4406,6 +4416,7 @@ function drawKeyCue(cx, cy, ac) {
   g.strokeStyle = ac.kb === 'block' ? ac.blockColor : C.pink; g.globalAlpha = 0.5 + 0.5 * k; g.lineWidth = 2; g.stroke(); g.globalAlpha = 1;
   smallText(ac.key || 'X', cx, cy + 0.5, ac.kb === 'rel' ? '#ffffff' : C.pink, minPx(13 * s, 12), 'center', 'bold');
   if (ac.kb === 'rel' && ac.burst != null) { g.strokeStyle = C.pink; g.globalAlpha = 1 - ac.burst; g.lineWidth = 2; g.beginPath(); g.arc(cx, cy, 14 + 26 * ac.burst, 0, Math.PI * 2); g.stroke(); g.globalAlpha = 1; }
+  if (ac.pct && ac.kb !== 'mp' && ac.kb !== 'block') smallText(ac.pct, cx + w / 2 + 6, cy, C.pink, minPx(13, 12), 'left', 'bold'); // 威力の割合(N-44)
   if (ac.kb === 'mp') smallText('MP 40', cx + w / 2 + 6, cy, C.pink, minPx(13, 12), 'left', 'bold');
 }
 
@@ -4468,7 +4479,7 @@ function drawHud() {
   // 貯めフェーズ中は「今離したときの MP 補正倍率」
   const ph = chargeAt(t);
   if ((ph && !ph.phaseShot) || S.charging?.kind === 'phase') {
-    const f = CONFIG.phaseChargeBase + S.mp * CONFIG.phaseChargePerMp;
+    const f = phaseMul();
     smallText(`今離すと ×${f.toFixed(2)}(MP 全部)`, x + 80, y + 84, C.pink, 12, 'center', 'bold');
   }
 
@@ -4626,7 +4637,7 @@ function drawLaneGuide(cx, y) { // 一時停止の画面の「レーンの見方
   bracket(ax, C.pink); g.fillStyle = PINK_A(0.38); g.fillRect(ax + 3, iy - 4, bx - ax - 3, 8);
   g.strokeStyle = C.pink; g.lineWidth = 2; for (const rr of [10, 14]) { g.beginPath(); g.arc(bx, iy, rr, 0, Math.PI * 2); g.stroke(); }
   smallText('長押し → ◎ で離す', xs[4], ny, C.pink, 13, 'center', 'bold');
-  // 2 段目(T28b):緑のノーツ(押さなくてよい。押して避ければ強い)・ボーナスノーツ(こちらの番ごと。MP 0 でも押せる)
+  // 2 段目(T28b):緑のノーツ(押さなくてよい。押して避ければ強い)・ボーナスノーツ(こちらの番ごと。MP 0 でも押せるが、威力は MP の割合)
   const iy2 = y + 76, ny2 = y + 98, gx = cx - 110, bx2 = cx + 95;
   g.fillStyle = C.green; g.fillRect(gx - 2, iy2 - 13, 4, 26); g.strokeStyle = C.green; g.lineWidth = 2; rrect(gx - 7, iy2 - 16, 14, 32, 4); g.stroke();
   smallText(tempoNew() ? '敵の番は緑だけ・押さなくてよい' : '押さなくてよい(避けて押すと強い)', gx, ny2, C.green, 13, 'center', 'bold');
@@ -4634,7 +4645,7 @@ function drawLaneGuide(cx, y) { // 一時停止の画面の「レーンの見方
   g.fillStyle = C.pink; g.fillRect(ax2 - 3, iy2 - 11, 6, 22); g.fillRect(ax2, iy2 - 11, 7, 2.5); g.fillRect(ax2, iy2 + 8.5, 7, 2.5);
   g.fillStyle = PINK_A(0.38); g.fillRect(ax2 + 3, iy2 - 3, ex2 - ax2 - 3, 6);
   g.strokeStyle = C.pink; g.lineWidth = 2; for (const rr of [10, 14]) { g.beginPath(); g.arc(ex2, iy2, rr, 0, Math.PI * 2); g.stroke(); }
-  smallText('ボーナス(MP 0 でも)', bx2, ny2, C.pink, 13, 'center', 'bold');
+  smallText('ボーナス(MP 不足で弱まる)', bx2, ny2, C.pink, 13, 'center', 'bold');
   // 3 段目(T30b):右ノーツ・左ノーツ(薄い)・ストック・連打区域
   const iy3 = y + 128, ny3 = y + 150, x3 = [-180, -60, 60, 180].map((d) => cx + d);
   g.fillStyle = '#ffffff'; g.fillRect(x3[0] - 2, iy3 - 11, 4, 22); smallText('←', x3[0] + 16, iy3, C.sub, 14, 'center', 'bold');

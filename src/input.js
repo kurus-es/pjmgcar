@@ -160,7 +160,7 @@ export class Input {
 
   // ---------- 部品を描く(毎フレーム) ----------
   // hints = 移動・攻撃の場所の説明を出すか(曲の最初の数秒だけ。レーンに重なるため)
-  // cue = アビリティの合図(main.js の abilityCue):{ glow 0〜1, text, big }(D173)
+  // cue = アビリティの合図(main.js の abilityCue):{ glow 0〜1, text, big, pct }(D173)
   draw(playing, hints = false, cue = null) {
     const ov = this.ov, dpr = this.fieldRect ? phoneDpr() : window.devicePixelRatio || 1, vw = window.innerWidth, vh = window.innerHeight;
     if (ov.width !== Math.round(vw * dpr) || ov.height !== Math.round(vh * dpr)) { ov.width = Math.round(vw * dpr); ov.height = Math.round(vh * dpr); }
@@ -183,6 +183,7 @@ export class Input {
     g.beginPath(); g.arc(A.x, A.y, A.r, 0, Math.PI * 2); g.fill(); g.stroke();
     g.fillStyle = '#ffffff'; g.font = 'bold 14px sans-serif';
     g.fillText('アビリティ', A.x, A.y);
+    if (cue?.pct) { g.font = 'bold 13px sans-serif'; g.fillText(cue.pct, A.x, A.y + A.r * 0.5); } // MP が 40 に足りない時の威力の割合(版 0.0.10、N-44)
     // アビリティの合図(D181):言葉は出さず、ボタンをピンクに光らせる。残り拍数の数字はボタンの中、MP 不足の「MP 40」は横はボタンの上(縦はボタンの中)
     //  ◎ の拍はボタンが強く光り、輪が広がって消える(「離す!」の代わり)
     if (cue?.block > 0) { // 敵の番で押せない時:字は出さず、0.3 秒だけ暗くして縁を敵の番の紫に(版 0.0.9、N-43)

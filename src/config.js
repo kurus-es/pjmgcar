@@ -1,6 +1,6 @@
 // モックの調整値。仕様は docs/spec/combat.md(9 章に一覧)。「仮」の値は触って調整してよい。
 // 画面に出す版の番号(N-20、設計書 2 章)。版を上げる時はこの 1 行だけを替える
-export const GAME_VERSION = '0.0.9';
+export const GAME_VERSION = '0.0.10';
 // スマホの配置で描く細かさ。画面(main.js)とタッチの部品(input.js)の 2 枚とも同じ値にする
 export const phoneDpr = () => Math.min(CONFIG.phoneDpr, window.devicePixelRatio || 1);
 export const CONFIG = {
@@ -67,6 +67,12 @@ export const CONFIG = {
   stockNoteBonus: 1.5, // 連打区域の中でノーツに合わせた時の倍率
   stockOffCoef: 0.5, // 区域の外のストックの攻撃 = 基礎 × これ × 倍率 × 区間(D213 で 0.3、D219 で 0.5 に戻した)
   zoneScale: 0.35,
+  // 立つ場所で火力が変わる(版 0.0.10、N-41。仮)
+  guardPos: { x: 600, y: 430 }, guardR: 70, guardRate: 1.2, // 防御の位置(タンクのすぐ後ろ):中ではノーツに合わせた攻撃 × guardRate
+  areaMode: 'near', // ボーナスの場所をまく所:'near' = 敵の近く(近接)/ 'far' = 敵から遠く(遠隔、?area=far)
+  areaR: 36, areaSec: 5, // 円の半径・出ている秒
+  areaRate: 1, // 円の中で攻撃が当たった時の追加の攻撃 = 基礎 × これ × 倍率 × 区間 × アビリティの MP の割合。難易度ごとの値は DIFF_PRESETS
+  zoneEmptyCoef: 0.5, // 連打区域でストックが 0 の押し = 基礎 × これ(倍率・区間・1.5 倍はかけない。版 0.0.10、N-42)
   // N-33・N-34(版 0.0.8、設計書 2 章。決まり D91・D205 を替える):ノーツの外の押しでも、ストックか MP が残ればコンボを切らない。
   //  ストック ≥ 1 → 1 使う、0 なら MP を offMpCost 使う。ダメージ = 基礎 × stockOffCoef × 区間(表示の倍率はかけない = × 1.0)。
   //  両方 0 なら前のとおり切れる。ボスの HP 0 の後は被弾も含めて切れない。?offkeep=off で前の決まり(D91・D205 のまま)
@@ -191,10 +197,10 @@ export function applyPreset(rules, mp) {
 
 // 難易度ごとの値(combat 10 章の表)。ノーツ外・連打の罰・MP・拍の強さ・予兆は同じ
 export const DIFF_PRESETS = {
-  normal: { gradePerfect: 0.025, gradeGreat: 0.050, windowBeat: 0.100, windowAccent: 0.050, earlyGoodMs: 150, hurtScale: 1, invulnTime: 0.5, hurtKeepsCombo: false },
-  easy: { gradePerfect: 0.035, gradeGreat: 0.070, windowBeat: 0.130, windowAccent: 0.070, earlyGoodMs: 180, hurtScale: 0.5, invulnTime: 1.0, hurtKeepsCombo: false }, // 仮
+  normal: { gradePerfect: 0.025, gradeGreat: 0.050, windowBeat: 0.100, windowAccent: 0.050, earlyGoodMs: 150, hurtScale: 1, invulnTime: 0.5, hurtKeepsCombo: false, areaRate: 1, zoneEmptyCoef: 0.5 }, // areaRate:ボーナスの場所を 1 曲で全部取っても、合計がボスの HP の 15 % まで(版 0.0.10)
+  easy: { gradePerfect: 0.035, gradeGreat: 0.070, windowBeat: 0.130, windowAccent: 0.070, earlyGoodMs: 180, hurtScale: 0.5, invulnTime: 1.0, hurtKeepsCombo: false, areaRate: 0.7, zoneEmptyCoef: 0.5 }, // 仮
   // VeryEasy(combat 10 章、D198〜D202、仮):境目 45 / 90 / 160(早い側 200)、被弾 × 0.25・無敵 1.5 秒・どの被弾でもコンボと n は切れない
-  veryeasy: { gradePerfect: 0.045, gradeGreat: 0.090, windowBeat: 0.160, windowAccent: 0.090, earlyGoodMs: 200, hurtScale: 0.25, invulnTime: 1.5, hurtKeepsCombo: true },
+  veryeasy: { gradePerfect: 0.045, gradeGreat: 0.090, windowBeat: 0.160, windowAccent: 0.090, earlyGoodMs: 200, hurtScale: 0.25, invulnTime: 1.5, hurtKeepsCombo: true, areaRate: 0.55, zoneEmptyCoef: 0.4 }, // 区域の空の攻撃は 4(5 だと毎秒 15 回の連打で HP の 5 % を超える)
 };
 export const DIFF_ORDER = ['veryeasy', 'easy', 'normal']; // タイトルの並び
 export const DIFF_LABEL = { veryeasy: 'VeryEasy', easy: 'Easy', normal: 'Normal' }; // 表示名(仮に英語、Q37)
@@ -239,6 +245,7 @@ export function applyUrlParams() {
   if ((q.get('green') || '').toLowerCase() === 'off') CONFIG.greenNotes = false; // ?green=off:敵の番の緑も消す(案 A を試す)
   { const d = Number(q.get('dpr')); if (d >= 1 && d <= 3) CONFIG.phoneDpr = d; } // ?dpr=1〜3:スマホの細かさの上限(重さの確かめ用)
   CONFIG.mute = q.get('mute') === '1'; // ?mute=1:全体の音量を 0(タイミング・判定は普段どおり。自動の確かめはこれで)
+  if ((q.get('area') || '').trim().toLowerCase() === 'far') CONFIG.areaMode = 'far'; // ?area=far:ボーナスの場所を遠隔の形で(版 0.0.10)
   applyV004Params(q);
   if ((q.get('offkeep') || '').trim().toLowerCase() === 'off') CONFIG.offKeep = false; // ?offkeep=off:前の決まり(0.0.7 と同じ。版 0.0.8 設計書 2.1)
   if (q.get('mpbeat') === '0') { CONFIG.mpPerBeat = 0; CONFIG.mpPerGood = 0; CONFIG.mpPerAccent = 0; CONFIG.mpPerOff = 0; }

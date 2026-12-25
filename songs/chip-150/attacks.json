@@ -1,9 +1,9 @@
 {
   "boss": {
     "name": "Phase Warden",
-    "hp": 39240,
-    "hpEasy": 21704,
-    "hpVeryEasy": 11711,
+    "hp": 39330,
+    "hpEasy": 21764,
+    "hpVeryEasy": 11723,
     "breakLook": "broken"
   },
   "song": {

@@ -234,6 +234,7 @@ async function startGame() {
   audio.start(chart.bgm, CONFIG.leadIn);
   phase = 'playing';
   if (document.hidden || blurred || !awake) pauseGame(); // 読み込みを待つ間に、隠れた・ほかの窓へ移った
+  if (awake) halt.miss = 0; else if (!document.hidden && !blurred) halt.miss++; // 動かずに一時停止で始まった時も「動かなかった」の 1 回
 }
 
 // 曲の終わり = BGM の音の鳴り終わりの一番遅い時刻と、最後のノートの時刻の遅い方(combat 8)
@@ -1257,6 +1258,7 @@ function onRole(role, down, timeStamp, source, info) {
   }
   if (phase === 'result') { if (role === 'confirm') goTitle(); else if (role === 'restart') startGame(); return; } // 結果の後はタイトルへ(D227)。R はもう一度
   if (phase === 'paused') {
+    if (haltHeld()) return;
     if (role === 'confirm' || role === 'attack') resumeGame();
     else if (role === 'restart') startGame();
     else if (role === 'offsetDown' || role === 'offsetUp') adjustOffset(role === 'offsetDown' ? -5 : 5);
@@ -1281,7 +1283,7 @@ function onTap(p) {
   if (phase === 'loading') { if (onRetryBox(p)) loadAgain(); return; }
   if (phase === 'title') { titleTap(p); return; }
   if (phase === 'result') { goTitle(); return; }
-  if (phase !== 'paused') return;
+  if (phase !== 'paused' || haltHeld()) return;
   const b = p && pauseButtons().find((q) => p.x >= q.x && p.x <= q.x + q.w && p.y >= q.y && p.y <= q.y + q.h);
   if (!b) { resumeGame(); return; }
   if (b.id === 'minus') adjustOffset(-5);
@@ -1368,7 +1370,7 @@ function pauseButtons() {
 canvas.addEventListener('pointerdown', (e) => {
   if (phase === 'title') titleTap(input.toCanvas(e));
   else if (phase === 'result') goTitle();
-  else if (phase === 'paused') resumeGame();
+  else if (phase === 'paused' && !haltHeld()) resumeGame();
 });
 document.addEventListener('visibilitychange', () => { if (document.hidden) pauseGame(); });
 window.addEventListener('blur', () => { if (phase === 'loading') blurred = true; pauseGame(); });
@@ -2104,6 +2106,7 @@ function hitTest(a, px, py) {
 function pauseGame() {
   resumeNo++; // 音が動くのを待っている再開を取り消す(一時停止の間に窓を離れた時・リトライの後も)
   if (phase !== 'playing' && phase !== 'countdown') return;
+  halt.auto = false; halt.holdUntil = 0; // 音が止まった時の物は update が入れ直す
   if (phase === 'playing') S.pausedAt = songTimeAt(performance.now());
   S.t = S.pausedAt;
   S.countdown = null;
@@ -2117,11 +2120,38 @@ let resumeNo = 0;
 // 音が止められていたら、タップの中で動かしてから再開する。2 秒で動かなければ一時停止のまま(もう一度タップできる)
 function resumeGame() {
   if (phase !== 'paused') return;
-  const no = ++resumeNo, woken = audio.wake();
+  const w = haltWait(), made = audio.remade, no = ++resumeNo, woken = audio.wake();
   if (audio.ctx.state === 'running') { resumeNow(); return; }
-  audio.awake(woken).then((ok) => { if (ok && no === resumeNo && phase === 'paused' && !document.hidden) resumeNow(); });
+  // 待つ間にまたタップされても、待ち始めの時刻(at)は動かさない。2 秒たつごとに「動かなかった」と 1 回数える。音を作り直した時だけ待ち直す
+  const now = performance.now(), late = !!w && now >= w.next;
+  if (late) halt.miss++;
+  halt.wait = w && !(audio.remade && !made) ? { no, at: w.at, next: late ? now + HALT_WAIT : w.next } : { no, at: now, next: now + HALT_WAIT };
+  audio.awake(woken).then((ok) => {
+    if (no !== resumeNo || phase !== 'paused') return;
+    halt.wait = null;
+    if (ok) halt.miss = 0;
+    if (document.hidden) return; // 窓を離れている間は、再開も数えることもしない
+    if (ok) resumeNow(); else halt.miss++;
+  });
+}
+// 音が止まった時の案内(版 0.0.11、N-50)。字とタップの守りだけに使う数で、音を作り直すしくみ(audio.js)は変えない
+//  wait = 音が動くのを待っている印(no が今の resumeNo と同じ間だけ効く)、miss = 続けて「動かなかった」数(動いた時だけ 0)、
+//  stops = 止まりの数(遊ぶ間に時計が HALT_CLEAR 秒進んだら 0。作り直し・リトライでは戻さない)、ran・clock = その秒と前のコマの時計、
+//  auto = 今の一時停止は音が止まったせい、holdUntil = この時刻までは一時停止の画面のタップとキーを受けない(連打の勢いでリトライを押さないため)
+const HALT_WAIT = 2000, HALT_HOLD = 500, HALT_CLEAR = 20;
+const halt = { wait: null, miss: 0, stops: 0, ran: 0, clock: null, auto: false, holdUntil: 0 };
+const haltHeld = () => performance.now() < halt.holdUntil;
+const haltWait = () => (phase === 'paused' && halt.wait?.no === resumeNo ? halt.wait : null);
+// 一時停止の画面に出す字 [字, 色]。ふだんは null
+function haltNote() {
+  const w = haltWait();
+  if (w && performance.now() - w.at < HALT_WAIT) return ['音を動かしています…', C.text];
+  if ((halt.stops >= 2 && halt.auto) || audio?.deadRun >= 2 || (halt.miss >= 2 && audio?.remade)) return ['音が止まりました。ページを開き直してください', C.notice];
+  if (halt.miss > 0 || w) return [`音が動きませんでした。もう一度${input.source === 'touch' ? 'タップ' : '押'}してください`, C.notice];
+  return halt.auto ? ['音が止まったので、一時停止しました', C.text] : null;
 }
 function resumeNow() {
+  halt.wait = null; halt.miss = 0; halt.auto = false; halt.holdUntil = 0;
   const P = S.pausedAt;
   const beatLen = 60 / chart.tempo.bpmAt(Math.max(0, P));
   const cd = CONFIG.countdownBeats * beatLen;
@@ -2140,7 +2170,8 @@ function resumeNow() {
 
 // ---------- 更新 ----------
 function update(perfNow) {
-  if (audio.clockDead(perfNow)) { pauseGame(); return; } // 音の時計が止まった:一時停止にして、次のタップで音を作り直す
+  if (audio.clockDead(perfNow)) { pauseGame(); halt.stops++; halt.ran = 0; halt.auto = true; halt.holdUntil = performance.now() + HALT_HOLD; return; } // 音の時計が止まった:一時停止にして、次のタップで音を作り直す
+  { const c = audio.ctx.currentTime; if (phase === 'playing' && halt.clock !== null) { halt.ran += Math.max(0, Math.min(0.25, c - halt.clock)); if (halt.ran >= HALT_CLEAR) { halt.ran = 0; halt.stops = 0; } } halt.clock = c; } // 1 コマで足すのは 0.25 秒まで(一時停止の間に進んだ分を数えない)
   const dt = Math.min(0.05, (perfNow - S.lastFrame) / 1000);
   S.lastFrame = perfNow;
   audio.update();
@@ -4722,7 +4753,8 @@ function drawPause() {
   if (phase === 'paused') {
     neonText('PAUSE', cx, cy - 30, C.ally, 52);
     smallText(input.source === 'touch' ? 'タップで再開(ボタンの外)' : 'Enter / Z / クリックで再開 ・ R でリトライ', cx, cy + 24, C.text, 16, 'center');
-    if (audio?.deadRun >= 2) smallText('音が止まりました。ページを開き直してください', cx, cy + 50, C.notice, minHere(17, 12), 'center', 'bold'); // 作り直しても続けてだめな時だけ
+    const note = haltNote();
+    if (note) smallText(note[0], cx, cy + 50, note[1], minHere(17, 12), 'center', 'bold'); // 音が止まった・動くのを待っている時
     else smallText('再開すると 4 拍のカウントダウン(その間は動けない)', cx, cy + 50, C.sub, 13, 'center');
     if (MOBILE.portrait) wrapText(RULE_LINE, cx, cy + 80, 460, C.text, 13, 17); else smallText(RULE_LINE, cx, cy + 82, C.text, 12, 'center');
     if (laneHintOn) smallText(`レーン:${laneHintText()}`, cx, cy - 72, C.gold, 14, 'center', 'bold');

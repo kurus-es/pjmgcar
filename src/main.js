@@ -1719,13 +1719,14 @@ function takeArea(r, t) {
   const i = A.spots.findIndex((q) => Math.hypot(S.player.x - q.x, S.player.y - q.y) <= CONFIG.areaR);
   if (i < 0) return;
   const [q] = A.spots.splice(i, 1);
-  const dmg = dealDamage(CONFIG.baseDamage * CONFIG.areaRate * mult() * (inSection(t) ? CONFIG.sectionRate : 1) * A.k, C.area);
+  const dmg = dealDamage(Math.max(1, CONFIG.baseDamage * CONFIG.areaRate * mult() * (inSection(t) ? CONFIG.sectionRate : 1) * A.k), C.area); // 取ったのに 0 にはしない
   S.popups.unshift(S.popups.pop()); // 区域の見せ方(zoneHitFx)は最後の数字を大きくするので、元の攻撃の数字を最後に残す
   S.stats.area.taken++; S.stats.area.dmg += dmg;
   r.area = { x: q.x, y: q.y, dmg };
 }
 // 床の絵:防御の位置の青い円・ボーナスの場所(点線の円に「＋」)・いちばん近い円への矢印
 function drawFloorSpots(t, pulse) {
+  if (S.result) return; // 結果の画面の後ろには残さない
   const p = S.player, G = CONFIG.guardPos, on = inGuard();
   g.save(); g.lineCap = 'butt';
   g.beginPath(); g.arc(G.x, G.y, CONFIG.guardR, 0, Math.PI * 2);
@@ -1844,8 +1845,8 @@ function promoteCharge(t, lag = 0) {
   const ph = chargeAt(t);
   if (ph && !ph.phaseShot) { c.kind = 'phase'; c.phase = ph; }
 }
-// アビリティの威力の割合 = MP ÷ 40(上限 1。版 0.0.10、N-44)
-const mpRatio = () => Math.min(1, S.mp / CONFIG.abilityCost);
+// アビリティの威力の割合 = MP ÷ 40(上限 1。版 0.0.10、N-44)。1 未満は画面の MP が「0」なので 0
+const mpRatio = () => (S.mp < 1 ? 0 : Math.min(1, S.mp / CONFIG.abilityCost));
 const phaseMul = (r = mpRatio()) => (CONFIG.phaseChargeBase + S.mp * CONFIG.phaseChargePerMp) * r; // 貯めフェーズ:0.5〜1.5 倍に、さらに割合
 function takeSlot(x) { x.used = true; S.stats.bonus.pressed++; }
 // リリース

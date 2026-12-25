@@ -64,11 +64,11 @@ export class Input {
   layout() {
     const vw = window.innerWidth, vh = window.innerHeight, r = this.fieldRect || this.canvas.getBoundingClientRect();
     const sf = this.safe || { l: 0, r: 0, t: 0, b: 0 };
+    const pause = { x: vw - sf.r - PAUSE_S - 10, y: 10 + sf.t, s: PAUSE_S }; // 「左右反対」でも右上のまま(左上は倍率・ボスの名前と重なる。版 0.0.10、N-49)
     if (this.band) { // 縦:部品は下の帯だけ。アビリティは帯の上の端の左右(中心は帯の上から 56 px、端から 64 px。版 0.0.9 で左を足した)
-      const B = this.band, mirror = (x) => (this.swap ? vw - x : x);
+      const B = this.band;
       return {
-        vw, vh, rect: r, narrow: false, portrait: true, band: B,
-        pause: { x: mirror(vw - sf.r - PAUSE_S - 10) - (this.swap ? PAUSE_S : 0), y: 10 + sf.t, s: PAUSE_S },
+        vw, vh, rect: r, narrow: false, portrait: true, band: B, pause,
         abilities: [{ x: vw - sf.r - 64, y: B.y + 56, r: ABIL_D / 2 }, { x: sf.l + 64, y: B.y + 56, r: ABIL_D / 2 }],
         leftHalf: (x) => (this.swap ? x >= vw / 2 : x < vw / 2),
       };
@@ -76,13 +76,11 @@ export class Input {
     // 部品を置く左右の空き(スマホの配置ではフィールドの外、PC の配置ではキャンバスの外)
     const gl = r.left - sf.l, gr = vw - sf.r - r.right;
     const narrow = Math.min(gl, gr) < NARROW;
-    const mirror = (x) => (this.swap ? vw - x : x);
     const abY = vh * 0.36, abR = ABIL_D / 2, xl = narrow ? sf.l + 76 : sf.l + gl / 2, V = this.avoid;
     // 左のボタンが倍率・コンボの表示と重なる時は、左だけ下へ
     const yl = V && xl + abR > V.x && xl - abR < V.x + V.w && abY + abR > V.y && abY - abR < V.y + V.h ? V.y + V.h + abR + 6 : abY;
     return {
-      vw, vh, rect: r, narrow,
-      pause: { x: mirror(vw - sf.r - PAUSE_S - 10) - (this.swap ? PAUSE_S : 0), y: 10 + sf.t, s: PAUSE_S },
+      vw, vh, rect: r, narrow, pause,
       abilities: [{ x: narrow ? vw - sf.r - 76 : vw - sf.r - gr / 2, y: abY, r: abR }, { x: xl, y: yl, r: abR, low: yl !== abY }],
       leftHalf: (x) => (this.swap ? x >= vw / 2 : x < vw / 2),
     };
@@ -208,7 +206,8 @@ export class Input {
     if (hints) {
       g.globalAlpha *= 0.6; g.fillStyle = '#ffffff'; g.font = '12px sans-serif';
       const hy = L.portrait ? L.band.y + L.band.h - 16 : this.fieldRect ? this.fieldRect.bottom - 16 : vh - 18; // スマホの配置ではレーンの帯に重ねない。縦は下の帯の中
-      g.fillText(L.portrait ? '攻撃(右半分)' : '攻撃(右半分どこでも)', this.swap ? vw * 0.25 : vw * 0.75, hy);
+      const atkSide = this.swap ? '左' : '右';
+      g.fillText(L.portrait ? `攻撃(${atkSide}半分)` : `攻撃(${atkSide}半分どこでも)`, this.swap ? vw * 0.25 : vw * 0.75, hy);
       g.fillText('移動・タップで攻撃', this.swap ? vw * 0.75 : vw * 0.25, hy);
       g.globalAlpha = L.narrow ? 0.35 : 0.8;
     }

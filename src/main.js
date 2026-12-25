@@ -2919,8 +2919,8 @@ function drawPortrait(now) {
   { const bb = bossArtBox(), a0 = toScreenStand(bb.x0, bb.y0, BOSS_POS.x, BOSS_POS.y), a1 = toScreenStand(bb.x1, bb.y1, BOSS_POS.x, BOSS_POS.y); const x0 = F.x + a0.x * M.s, x1 = F.x + a1.x * M.s, y0 = F.y + a0.y * M.s, y1 = F.y + a1.y * M.s;
     M.bossTop = x1 > F.x && x0 < F.x + F.w && y1 > F.y && y0 < F.y + PORTRAIT.topInset + 20; } // ボスの絵が上の HUD に重なるか
   M.topCue = cueAll.some((q) => { const cx = F.x + q.x * M.s, cy = F.y + q.y * M.s; return cy < F.y + PORTRAIT.topInset + 20 || (cx < P.mult.x + 170 * P.mult.k && cy < H0.y + H0.h); });
-  // HP・MP の帯
-  drawHpMpBand(P.hp);
+  // HP・MP の帯(結果の字と重なるので、結果の間は描かない。版 0.0.10、N-49)
+  if (phase !== 'result') drawHpMpBand(P.hp);
   drawSuck();
   // リズムレーン(幅いっぱい、高さ 72)
   const saveW = LANE.w, lk = P.lane.h / LANE.h; LANE.w = P.lane.w / lk;
@@ -3139,7 +3139,7 @@ function drawTitleBody(now) {
   drawSongRow();
   // 説明(T29c で今の決まりに直した。青い帯・紫の帯は D172 でレーンから消したので消した)。文字は全部 12 CSS px 以上(横向きのスマホは画面が縮むので大きくなる)
   const fz = (sz) => minPx(sz, 12);
-  const lines = [
+  const lines = MOBILE.on ? touchLines('画面') : [
     ['十字キー / WASD', '移動。オレンジの予兆を避ける'],
     ['Z / Space / J', '攻撃。棒が真ん中の枠に重なったら押す'],
     ['X / K 長押し→離す', 'アビリティ(MP 40)。ピンクのボーナスは MP 0 でも'],
@@ -3193,9 +3193,14 @@ function drawSongRow() {
   }
   neonText(setLabel(want), W / 2, SONG_ROW.y - 3, C.text, fs);
 }
+// タッチの操作の説明(縦・横のタイトルで共通)。area = 触れる場所の名前(縦は下の帯だけ、横は画面全体)。「左右反対」なら左右を入れ替える
+function touchLines(area) {
+  const [mv, at] = input.swap ? ['右', '左'] : ['左', '右'];
+  return [['移動', `${area}の${mv}半分(軽いタップは叩き)`], ['攻撃', `${area}の${at}半分。棒が真ん中の枠で叩く`], ['アビリティ', '左右の丸を長押し → 離す(MP 40)'], ['', 'ピンクのボーナスは MP 0 でも'], tempoNew() ? ['敵の番', '避ける。緑だけ(押さなくてよい)'] : ['緑のノーツ', '左から薄く。押さなくてよい'], ['ストック', '右のノーツで +1。外した押しで使う']]; // T29c・T30b
+}
 // 縦のタイトルの下半分:タッチの操作の説明(キーボードの説明の代わり)と、長い行の折り返し
 function drawTitlePortrait(pulse) {
-  const lines = [['移動', '下の帯の左半分(軽いタップは叩き)'], ['攻撃', '下の帯の右半分。棒が真ん中の枠で叩く'], ['アビリティ', '左右の丸を長押し → 離す(MP 40)'], ['', 'ピンクのボーナスは MP 0 でも'], tempoNew() ? ['敵の番', '避ける。緑だけ(押さなくてよい)'] : ['緑のノーツ', '左から薄く。押さなくてよい'], ['ストック', '右のノーツで +1。外した押しで使う']]; // T29c・T30b
+  const lines = touchLines('下の帯');
   lines.forEach(([k, v], i) => { const y = 340 + i * 26; if (k) smallText(k, W / 2 - 120, y, C.ally, minPx(15, 12), 'right', 'bold'); smallText(v, W / 2 - 104, y, C.text, minPx(15, 12)); }); // 難易度の案内の分だけ下げた(T29b)
   let y = 340 + lines.length * 26 + 2;
   y += wrapText(RULE_LINE, W / 2, y, 440, C.text, 13, 18) * 18 + 16;
@@ -4179,12 +4184,19 @@ function drawLane() {
   const zoneNow = (S.zones || []).find((z) => t >= z.startTime && t < z.endTime);
   // 斜めの縞(速く流れる)。x0〜x1 の間を塗る
   const stripes = (x0, x1, a) => { if (x1 <= x0) return; g.save(); g.beginPath(); g.rect(x0, L.y, x1 - x0, H); g.clip(); g.fillStyle = `rgba(246,255,122,${a * 0.45})`; g.fillRect(x0, L.y, x1 - x0, H); g.strokeStyle = `rgba(246,255,122,${a})`; g.lineWidth = 7; const off = (t * 160) % 28; g.beginPath(); for (let x = x0 - H - 28 + off; x < x1 + 28; x += 28) { g.moveTo(x, L.y + H); g.lineTo(x + H, L.y); } g.stroke(); g.restore(); };
-  if (zoneNow) stripes(L.x, L.x + L.w, 0.32 + 0.12 * pulse); // 区域の間:地はレモン色の縞(D223)
+  // 区域の終わりの線(版 0.0.10、N-48):レーンの高さいっぱいの白い線、黒い縁。左右 1 本ずつ
+  const zoneEndLine = (x) => { g.fillStyle = 'rgba(0,0,0,0.9)'; g.fillRect(x - 4, L.y, 8, H); g.fillStyle = '#ffffff'; g.fillRect(x - 2, L.y, 4, H); };
+  if (zoneNow) { // 区域の間:レモン色の縞(D223)を「今」から終わりの位置まで。終わりが見える先より後なら、レーン全体
+    const seen = zoneNow.endTime <= t1, xl = seen ? xOf(zoneNow.endTime, -1) : L.x, xr = seen ? xOf(zoneNow.endTime, 1) : L.x + L.w;
+    stripes(xl, xr, 0.32 + 0.12 * pulse);
+    if (seen) { zoneEndLine(xl); zoneEndLine(xr); }
+  }
   for (const z of S.zones || []) { // 予告:2 小節前から両側に濃い縞の帯、帯の頭(右から来る帯)にストックの数を 1 つ
     if (z.endTime < t || z.startTime > t1 || z.startTime - t > 8 * beatLen || zoneNow === z) continue;
     for (const sd of [1, -1]) {
       const xa = xOf(Math.max(z.startTime, t), sd), xb = xOf(Math.min(z.endTime, t1), sd);
       stripes(Math.min(xa, xb), Math.max(xa, xb), 0.6);
+      if (z.endTime <= t1) zoneEndLine(xb);
       if (z.startTime > t && sd === 1) { g.save(); g.font = `bold ${minPx(18, 12)}px sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = 4; g.strokeStyle = 'rgba(0,0,0,0.85)'; g.strokeText(`×${S.stock}`, xa, L.y + 13); g.fillStyle = C.gold; g.fillText(`×${S.stock}`, xa, L.y + 13); g.restore(); }
     }
   }
@@ -4481,8 +4493,9 @@ function drawHud() {
     g.save(); g.globalAlpha = eDim;
     const gy = y + 140, lit = S.n >= 25 ? 5 : tier;
     smallText('ACCENT', x + 10, gy, C.sub, MOBILE.on ? minPx(8, 10) : minPx(8, 9), 'left', 'bold');
+    const dx0 = Math.max(x + 68, x + 10 + g.measureText('ACCENT').width + 10 + 4.4); // 字の右 10 px から(4.4 = ◆ の幅の半分。スマホは字が大きくなる。版 0.0.10、N-49)
     for (let i = 0; i < 5; i++) {
-      const dx = x + 68 + i * 12, on = i < lit, s2 = on ? 5.5 : 4.5;
+      const dx = dx0 + i * 12, on = i < lit, s2 = on ? 5.5 : 4.5;
       if (on) glow(g, dx, gy, 10, GOLD_A(0.8), 0.35 + 0.25 * pulse);
       g.fillStyle = on ? C.gold : '#4a4f5e';
       g.beginPath(); g.moveTo(dx, gy - s2); g.lineTo(dx + s2 * 0.8, gy); g.lineTo(dx, gy + s2); g.lineTo(dx - s2 * 0.8, gy); g.fill();
@@ -4553,13 +4566,14 @@ function drawResult() {
   const r = S.result, s = S.stats, win = r.kind === 'win';
   glow(g, W / 2, 170, 220, win ? GOLD_A(0.7) : 'rgba(255,64,96,0.7)', 0.35);
   neonText(win ? 'CLEAR' : 'FAILED', W / 2, 160, win ? C.gold : C.danger, 60);
-  neonText(r.text, W / 2, 218, C.text, 20, 'center', 'normal');
-  smallText(`${playedLabel()} ・ 難易度:${DIFF_LABEL[CONFIG.difficulty] || CONFIG.difficulty}`, W / 2, 240, C.sub, minHere(13, 12), 'center', 'bold');
+  const fs3 = minHere(13, 12), gap = (fs3 - 13) / 2; // 曲名の行の字が大きくなる分だけ、上の行を上へ・下の行を下へ(版 0.0.10、N-49。PC は 0)
+  neonText(r.text, W / 2, 218 - gap, C.text, 20, 'center', 'normal');
+  smallText(`${playedLabel()} ・ 難易度:${DIFF_LABEL[CONFIG.difficulty] || CONFIG.difficulty}`, W / 2, 240, C.sub, fs3, 'center', 'bold');
   const rate = s.accentTotal ? Math.round(100 * s.accents / s.accentTotal) : 0;
   const acc = Math.round(100 * accuracyOf(s));
   // 一番大きく:精度 % とアクセント取得率(ui 8)
-  smallText('精度', W / 2 - 150, 258, C.sub, 14, 'center'); neonText(`${acc}%`, W / 2 - 150, 296, '#fff', 44);
-  smallText('アクセント取得率', W / 2 + 150, 258, C.sub, 14, 'center'); neonText(`${rate}%`, W / 2 + 150, 296, C.gold, 44);
+  smallText('精度', W / 2 - 150, 258 + gap, C.sub, 14, 'center'); neonText(`${acc}%`, W / 2 - 150, 296, '#fff', 44);
+  smallText('アクセント取得率', W / 2 + 150, 258 + gap, C.sub, 14, 'center'); neonText(`${rate}%`, W / 2 + 150, 296, C.gold, 44);
   smallText(`${s.accents} / ${s.accentTotal}`, W / 2 + 150, 326, C.sub, 11, 'center');
   const row0 = [['与ダメージ', s.dmg], ['ボス HP の残り', `${Math.round(100 * S.boss.hp / S.boss.maxHp)}%`], ['最大コンボ', S.maxCombo], ['被弾', s.hurt], ['アクセント数の最大', s.maxN], ['ジャスト', s.releases.just]];
   const row1 = [['PERFECT', s.grades.PERFECT], ['GREAT', s.grades.GREAT], ['GOOD', s.grades.GOOD], ['OFF', s.grades.OFF]];

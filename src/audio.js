@@ -1,37 +1,100 @@
 // Web Audio で BMS の BGM チャンネルを鳴らす。時間はすべて AudioContext.currentTime 基準。
+import { LOAD, DECODE, limit, readWav } from './loader.js';
+let ownRead = false; // 変換が 1 本でも返らなかったら、ページを開いている間ずっと自分で読む(6 本ずつ待ち続けないため。版 0.0.9 設計書 1.3)
+
+const CLOCK_DEAD = 3; // 遊ぶ間に音の時計がこの秒だけ進まなければ、止まったと見る(iOS は state が running のまま止まることがある。版 0.0.9 設計書 1.3)
+
+const ASK_DEAD = 8000; // 動かすよう頼んでからこの ms たっても running でなければ、次のタップで 1 回だけ作り直す
+
 export class AudioEngine {
   constructor() {
     this.maxLate = 0.05; // 1 秒より短い音は、予定からこれより遅れたら鳴らさない(長い音と 50 ms 以内の遅れは、遅れた分だけ先から)
-    this.ctx = new AudioContext({ latencyHint: 'interactive' });
-    this.master = this.ctx.createGain();
-    this.master.gain.value = 0.8;
-    this.master.connect(this.ctx.destination);
+    this.dead = false; // 音が止まった印。次のタップ(wake)で ctx を作り直す
+    this.deadRun = 0; // 続けて止まった回数。時計が 1 秒進んだら 0
+    this.remade = false; // 作り直した。時計が 1 秒進むまで、もう作り直さない(原因を問わず 1 回だけ)
+    this.open(0.8);
     this.buffers = {};
     this.startTime = null;
     this.queue = [];
     this.idx = 0;
     this.sources = new Set();
   }
+  open(gain) {
+    this.ctx = new AudioContext({ latencyHint: 'interactive' });
+    this.master = this.ctx.createGain();
+    this.master.gain.value = gain;
+    this.master.connect(this.ctx.destination);
+    this.kSmooth = null; // 前の ctx との時計の差は使えない
+    this.clockAt = null; this.still = 0; this.ran = 0; // 前のコマの時計・進まない秒・進んだ秒
+    this.askAt = null; // 動かすよう初めに頼んだ時刻。動いたら null
+  }
+  markDead() { this.deadRun++; this.ran = 0; if (!this.remade) this.dead = true; }
+  // 止まった印があれば作り直す。読んだ音(buffers)と音量はそのまま
+  reopen() {
+    const old = this.ctx, gain = this.master.gain.value;
+    this.stop();
+    try { old.close().catch(() => {}); } catch {}
+    try { this.open(gain); this.dead = false; this.remade = true; } catch (e) { this.deadRun++; console.warn(`音を作り直せない(${e?.message || e})`); } // 印は残り、次のタップでもう一度
+  }
+  // 見張り(遊ぶ間とカウントダウンに毎コマ呼ぶ)。時計が止まっていたら true。1 コマで足すのは 0.25 秒まで(コマが長く空いた時に、まちがって止めない)
+  clockDead(perfNow) {
+    const c = this.ctx.currentTime, dt = Math.max(0, Math.min(0.25, (perfNow - (this.tickAt ?? perfNow)) / 1000));
+    this.tickAt = perfNow;
+    if (c !== this.clockAt) {
+      if (this.clockAt !== null) { this.ran += c - this.clockAt; if (this.ran >= 1) { this.deadRun = 0; this.remade = false; } }
+      this.clockAt = c; this.still = 0; this.askAt = null;
+      return false;
+    }
+    this.still += dt;
+    if (this.still < CLOCK_DEAD) return false;
+    this.still = 0; this.markDead();
+    return true;
+  }
 
-  // 1 組ぶんの音を別の入れ物に読む(今の buffers は触らない。差し替えは呼ぶ側)。signal が止まったら途中でやめる
-  async decodeWavs(baseUrl, wavMap, signal) {
-    const missing = [], buffers = {};
-    await Promise.all(Object.entries(wavMap).map(async ([id, file]) => {
+  // 1 組ぶんの音を別の入れ物に読む(今の buffers は触らない。差し替えは呼ぶ側)。load = loader.js の Loading(止まったら途中でやめる)
+  async decodeWavs(baseUrl, wavMap, load) {
+    const missing = [], buffers = {}, list = Object.entries(wavMap);
+    load.total = list.length;
+    await Promise.all(list.map(async ([id, file]) => {
       const names = [file, file.replace(/\.wav$/i, '.ogg'), file.replace(/\.ogg$/i, '.wav')];
-      for (const name of [...new Set(names)]) {
-        if (signal?.aborted) return;
-        try {
-          const res = await fetch(baseUrl + name, { signal });
-          if (!res.ok) continue;
-          const buf = await res.arrayBuffer();
-          if (signal?.aborted) return;
-          buffers[id] = await this.ctx.decodeAudioData(buf);
-          return;
-        } catch { /* 次の拡張子を試す */ }
+      let r = null;
+      for (const name of new Set(names)) { r = await load.get(baseUrl + name); if (r.status !== 404) break; } // 次の拡張子は、無い時だけ試す
+      if (r.ok) {
+        load.got++;
+        const b = await this.decode(r.buf, load.signal);
+        if (b) { buffers[id] = b; load.done++; load.step(); return; }
       }
       missing.push(file);
     }));
     return { buffers, missing };
+  }
+  // 1 本の変換。ふだんは decodeAudioData。返らない・失敗したら自分で WAV を読む。読めなければ null
+  decode(buf, signal) {
+    return DECODE.run(signal, async () => {
+      if (!ownRead) {
+        const copy = buf.slice(0); // decodeAudioData に渡した元は空になるので、読み直す用の写し
+        try { return await limit(this.ctx.decodeAudioData(buf), LOAD.decodeMs); }
+        catch (e) { if (e?.late) ownRead = true; console.warn(`音の変換がだめなので自分で読む(${e?.message || e})`); }
+        buf = copy;
+      }
+      return signal.aborted ? null : readWav(this.ctx, buf);
+    });
+  }
+
+  // 音を動かす。利用者の操作の中で呼ぶ(iOS)。返り値 = 動き出すのを待つ約束(失敗しても投げない)
+  // 再開が遅いだけの端末もあるので、作り直すのは 8 秒待った後の 1 回だけ。その後は同じ ctx を待ち続ける(毎回作り直すと、いつまでも始まらない)
+  wake() {
+    const now = performance.now();
+    if (this.ctx.state === 'running') { this.askAt = null; if (this.ctx.currentTime !== this.clockAt) this.dead = false; } // 印の後で動き出していたら、作り直さない
+    else if (this.askAt !== null && now - this.askAt >= ASK_DEAD) { this.askAt = null; this.markDead(); }
+    if (this.dead) this.reopen();
+    if (this.ctx.state !== 'running') this.askAt ??= now;
+    return this.ctx.resume().catch(() => {});
+  }
+  // 動き出すのを 2 秒まで待つ。動いたか
+  async awake(woken) {
+    if (this.ctx.state !== 'running') await limit(woken, 2000).catch(() => {});
+    return this.ctx.state === 'running';
   }
 
   start(bgmEvents, leadIn) {

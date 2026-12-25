@@ -5,6 +5,7 @@
 //   - 読み込みの時には何も描かない・DOM に触らない。例外は外へ投げない(info.lastError に残す)
 //   - 面 125・点 122(上限 200・160)。足元から 1.4r の円の中、足元の輪郭は 1.0r の円の中(0.9r)
 
+import { LIGHT_OP } from '../../fx.js';
 import { wreckShape } from './wreck.js'; // N-35(版 0.0.8):割れた形
 
 export const CONTRACT = 1;
@@ -296,7 +297,7 @@ export function createBoss(opts) {
       gr.addColorStop(0, cssa(pal.core, Math.min(1, al)));
       gr.addColorStop(0.45, cssa([255, 61, 242], Math.min(1, al * 0.5)));
       gr.addColorStop(1, 'rgba(255,61,242,0)');
-      g.globalCompositeOperation = 'lighter';
+      g.globalCompositeOperation = LIGHT_OP;
       g.fillStyle = gr; g.beginPath(); g.arc(tx, ty, rad, 0, TAU); g.fill();
       g.globalCompositeOperation = 'source-over';
     }

@@ -1,12 +1,16 @@
 // モックの調整値。仕様は docs/spec/combat.md(9 章に一覧)。「仮」の値は触って調整してよい。
 // 画面に出す版の番号(N-20、設計書 2 章)。版を上げる時はこの 1 行だけを替える
-export const GAME_VERSION = '0.0.8';
+export const GAME_VERSION = '0.0.9';
+// スマホの配置で描く細かさ。画面(main.js)とタッチの部品(input.js)の 2 枚とも同じ値にする
+export const phoneDpr = () => Math.min(CONFIG.phoneDpr, window.devicePixelRatio || 1);
 export const CONFIG = {
   // 判定オフセット(ms)。正の値 = 入力を「遅れて押しがち」とみなして早めに補正する
   // ゲーム中に [ / ] で ±5ms 調整でき、localStorage に保存される
   offsetMs: 0,
   // 出力遅延(getOutputTimestamp / outputLatency)を自動で差し引くか
   autoLatency: true,
+
+  phoneDpr: 2, // スマホの配置で描く細かさの上限(端末は 3 のことが多い。塗る量を減らす、版 0.0.9)。?dpr=1〜3
 
   leadIn: 1.5, // 開始から曲頭までの秒数
 
@@ -233,6 +237,7 @@ export function applyUrlParams() {
   if (ob) CONFIG.offBeatMode = ob.toUpperCase() === 'A' ? 'A' : ob.toLowerCase() === 'b' ? 'B' : 'notes';
   if ((q.get('tempo') || '').toLowerCase() === 'old') CONFIG.tempo = 'old'; // ?tempo=old:前の流れ(敵の番の長押し・こちらの番の 1 拍。T33 の比べる用)
   if ((q.get('green') || '').toLowerCase() === 'off') CONFIG.greenNotes = false; // ?green=off:敵の番の緑も消す(案 A を試す)
+  { const d = Number(q.get('dpr')); if (d >= 1 && d <= 3) CONFIG.phoneDpr = d; } // ?dpr=1〜3:スマホの細かさの上限(重さの確かめ用)
   CONFIG.mute = q.get('mute') === '1'; // ?mute=1:全体の音量を 0(タイミング・判定は普段どおり。自動の確かめはこれで)
   applyV004Params(q);
   if ((q.get('offkeep') || '').trim().toLowerCase() === 'off') CONFIG.offKeep = false; // ?offkeep=off:前の決まり(0.0.7 と同じ。版 0.0.8 設計書 2.1)

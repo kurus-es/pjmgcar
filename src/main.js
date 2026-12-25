@@ -2887,6 +2887,7 @@ function mobileParts() {
   return { F, band: { y: by, h: bh }, hp: { x: M.safe.l + 4, y: by + (bhIn - 74 * sp) / 2, k: sp }, mult, narrow, party: { x: F.x + 6, y: partyY, h: partyH },
     lane: { x: lx0, y: by + 3, w: lw, k: sl }, fieldArea: Math.round(1000 * F.w * F.h / (M.vw * M.vh)) / 10 };
 }
+let judgeTop = null; // 判定の字の上の端(drawHud の座標)。横のスマホで左の空きが広い時だけ:仲間の印の下の端より下に出す(N-49)
 function drawMobile(now) {
   if (MOBILE.portrait) { drawPortrait(now); return; }
   const M = MOBILE, d = M.dpr, P = mobileParts(), F = P.F;
@@ -2905,7 +2906,9 @@ function drawMobile(now) {
   hudPart = 'mp'; g.save(); place(10, 326, P.hp.x, P.hp.y, P.hp.k); clipRect(10, 326, 160, 76); drawHud(); g.restore(); hudPart = null;
   S.comboPop = cp; S.bonusShown = bs;
   // 倍率・コンボ・◆・状態:左の空き(狭い時はフィールドの左上に重ねる)。ACCENT・JUST の文字は倍率の横(フィールドの左端)
+  judgeTop = P.narrow ? null : 400 + (P.party.y + P.party.h + 4 - P.mult.y) / P.mult.k;
   g.save(); place(10, 400, P.mult.x, P.mult.y, P.mult.k); clipRect(0, 400, 700, 180); drawHud(); g.restore();
+  judgeTop = null;
   drawPartyMini(P);
   // リズムレーン:帯の残りの幅いっぱい
   const saveW = LANE.w; LANE.w = P.lane.w / P.lane.k;
@@ -2983,10 +2986,12 @@ function drawPortrait(now) {
   // HP・MP の帯(結果の字と重なるので、結果の間は描かない。版 0.0.10、N-49)
   if (phase !== 'result') drawHpMpBand(P.hp);
   drawSuck();
-  // リズムレーン(幅いっぱい、高さ 72)
-  const saveW = LANE.w, lk = P.lane.h / LANE.h; LANE.w = P.lane.w / lk;
-  g.save(); place(LANE.x, LANE.y, P.lane.x, P.lane.y, lk); drawLane(); g.restore();
-  LANE.w = saveW;
+  // リズムレーン(幅いっぱい、高さ 72)。結果の数字と重なるので、結果の間は描かない(N-49)
+  if (phase !== 'result') {
+    const saveW = LANE.w, lk = P.lane.h / LANE.h; LANE.w = P.lane.w / lk;
+    g.save(); place(LANE.x, LANE.y, P.lane.x, P.lane.y, lk); drawLane(); g.restore();
+    LANE.w = saveW;
+  }
   // 画面の演出(区間の帯の文字・フラッシュ)は窓の中
   g.save(); place(ARENA.x, ARENA.y, F.x, F.y, M.s); clipRect(ARENA.x, ARENA.y, VIEW.w, VIEW.h); fx.drawScreen(g, W, H, ARENA.x + VIEW.w / 2, ARENA.y + PORTRAIT.topInset / M.s + 34); g.restore();
   g.save(); g.setTransform(d * M.vw / W, 0, 0, d * M.vh / H, 0, 0);
@@ -3231,7 +3236,7 @@ function drawTitleBody(now) {
     g.globalAlpha = 1; y += 44;
   }
   if (setLoading() && MOBILE.on) return; // 横向きのスマホは下が狭いので、読み込みの間は進みだけ(版 0.0.9)
-  y += wrapText(`offset ${CONFIG.offsetMs}ms${CONFIG.offBeatMode === 'A' ? '  ・ 拍外モード A' : CONFIG.offBeatMode === 'B' ? '  ・ 前の方式(ノリ)' : ''}${CONFIG.mpBeatCap === 0 && CONFIG.mpRegenPerSec === 0 ? '  ・ MP A 案' : ''}${CONFIG.mpPerBeat === 0 ? '  ・ 刻み MP なし' : ''}${CONFIG.mute ? '  ・ MUTE(音なし、M で入 / 切)' : '  ・ M で音を消す'}`, W / 2, y, 820, C.sub, fz(13), fz(13) + 5) * (fz(13) + 5);
+  y += wrapText(`offset ${CONFIG.offsetMs}ms${CONFIG.offBeatMode === 'A' ? '  ・ 拍外モード A' : CONFIG.offBeatMode === 'B' ? '  ・ 前の方式(ノリ)' : ''}${CONFIG.mpBeatCap === 0 && CONFIG.mpRegenPerSec === 0 ? '  ・ MP A 案' : ''}${CONFIG.mpPerBeat === 0 ? '  ・ 刻み MP なし' : ''}${MOBILE.on ? (CONFIG.mute ? '  ・ MUTE(音なし)' : '') : CONFIG.mute ? '  ・ MUTE(音なし、M で入 / 切)' : '  ・ M で音を消す'}`, W / 2, y, 820, C.sub, fz(13), fz(13) + 5) * (fz(13) + 5);
   if (chart?.tapSource && !MOBILE.on) y += wrapText(`ノーツ:${chart.tapSource === 'ch13' ? '譜面(休みあり)' : 'グリッド(4 分・8 分の拍すべて)'}  ・  無線イヤホンでは音が遅れるので [ ] で合わせる`, W / 2, y, 820, C.sub, fz(12), fz(12) + 5) * (fz(12) + 5); // 横向きのスマホは文字が大きく下に入らないので出さない(T30b)
   if (IOS && !STANDALONE) wrapText('ホーム画面に追加すると広い画面で遊べます(共有 → ホーム画面に追加)', W / 2, y, 820, C.gold, fz(13), fz(13) + 5, 'center', 'bold');
   drawNoticeCount(W - 12, H - 12);
@@ -4581,9 +4586,9 @@ function drawHud() {
   }
   // ACCENT・JUST(とリリースの段階)は倍率の横に 0.4 秒(プレイヤーの真上には出さない。ui 3、N1)。FAST / SLOW もここ
   if (S.judge && t - S.judge.at < 0.4 && t >= S.judge.at - 0.05) {
-    const k = Math.max(0, (t - S.judge.at) / 0.4), jx = ARENA.x + 12, jy = y + 112;
+    const k = Math.max(0, (t - S.judge.at) / 0.4), jx = ARENA.x + 12, sz0 = minPx(S.judge.size, 14), jy = judgeTop === null ? y + 112 : Math.max(y + 112, judgeTop + sz0 * 0.6 + 3); // 0.6 = 出た瞬間の 1.2 倍の半分、3 = 縁
     g.globalAlpha = 1 - k * k;
-    const sz = minPx(S.judge.size, 14) * (1 + 0.2 * Math.max(0, 1 - k * 5));
+    const sz = sz0 * (1 + 0.2 * Math.max(0, 1 - k * 5));
     g.save(); g.lineWidth = 5; g.strokeStyle = 'rgba(0,0,0,0.75)'; g.font = `bold ${sz}px sans-serif`; g.textAlign = 'left'; g.textBaseline = 'middle'; g.strokeText(S.judge.text, jx, jy); g.restore();
     neonText(S.judge.text, jx, jy, S.judge.color, sz, 'left');
     if (S.judge.fs) smallText(S.judge.fs, jx, jy + sz * 0.85, S.judge.fs === 'FAST' ? '#8fd8ff' : '#ffb8a0', minPx(11, 12), 'left', 'bold');
@@ -4664,7 +4669,7 @@ function drawResult() {
   if (CONFIG.offBeatMode === 'notes') smallText(`ノーツ外 ${S.m} / ${Math.floor(offGrace())}(この回数まで罰なし)・ ${offPenalty() > 0 ? '曲の終わりの罰 −' + offPenalty().toFixed(2) : '罰なし'}`, W / 2, 476, S.m <= offGrace() ? C.ally : '#9aa0b0', 13, 'center', 'bold');
   if (S.failed) smallText(`HP 0 以降のダメージ(参考):${s.dmgAfterFail}${s.dmgAfterFail >= S.failed.bossHp ? '  ・ 参考:撃破' : ''}`, W / 2, 522, '#ffb0bc', 14, 'center');
   if (S.broken) smallText(breakLine(), W / 2, 522, C.gold, 14, 'center', 'bold');
-  neonText('Enter / クリックでタイトルへ ・ R でもう一度', W / 2, 545, C.text, 17, 'center', 'normal');
+  neonText(MOBILE.on ? 'タップでタイトルへ' : 'Enter / クリックでタイトルへ ・ R でもう一度', W / 2, 545, C.text, 17, 'center', 'normal');
 }
 
 // 一時停止の画面の「レーンの見方」(表の絵と名前、ui 4 章)

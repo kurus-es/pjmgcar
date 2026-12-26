@@ -2927,7 +2927,7 @@ function mobileParts() {
 }
 // 判定の字の置き場(drawHud の座標)。null = いつもの所
 //  横のスマホで左の空きが広い時:{ x, top, right } 仲間の印の下の端より下(N-49)、フィールドの左の端から 6 px、ボスの絵の 12 px 手前まで(N-56)
-//  縦:{ upTop, upBottom } 連打の字が出る時に、番の帯の字の下と連打の字の上の間に置く(N-56)
+//  縦:{ upTop, upBottom, later } 連打の字が出る時に、番の帯の字の下と連打の字の上の間に置く。later = drawHud では描かず、後で描く(N-56)
 let judgeBox = null;
 function drawMobile(now) {
   if (MOBILE.portrait) { drawPortrait(now); return; }
@@ -3015,13 +3015,15 @@ function drawPortrait(now) {
   g.save(); place(ARENA.x, 4, P.top.x, P.top.y, P.top.k); clipRect(ARENA.x - 2, 0, VIEW.w + 4, 44); drawHud(); g.restore();
   const cp = S.comboPop, bs = S.bonusShown;
   // 倍率・◆・状態(窓の左上、パーティの下)
-  { const R = rushSize(M.s), hy = (v) => 400 + (F.y + v * M.s - P.mult.y) / P.mult.k; judgeBox = { upTop: Math.max(400, hy(R.band)), upBottom: hy(R.top - 1 / M.s) }; }
+  { const R = rushSize(M.s), hy = (v) => 400 + (F.y + v * M.s - P.mult.y) / P.mult.k; judgeBox = { upTop: Math.max(400, hy(R.band)), upBottom: hy(R.top - 1 / M.s), later: !!dim && !!S.judge?.up }; }
   g.save(); place(10, 400, P.mult.x, P.mult.y, P.mult.k); clipRect(0, 400, 700, 180); drawHud(); g.restore();
-  judgeBox = null;
+  const upBox = judgeBox; judgeBox = null;
   S.comboPop = cp; S.bonusShown = bs;
   drawPartyMini(P);
   if (S.failed && phase !== 'result') { g.save(); place(ARENA.x, 4, P.top.x, P.top.y, P.top.k); drawFailed(); g.restore(); }
   if (dim && hudSnap) { g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = M.topCue ? 0.65 : 0.5; /* 三角・▲ と重なれば HUD 0.35、ボスの絵と重なれば 0.5(V004-design 1.1) */ g.drawImage(hudSnap, Math.round(H0.x * d), Math.round(H0.y * d)); g.restore(); }
+  // 連打で上げた判定の字は、HUD と一緒に薄くしない(光の上で読めないため。N-56)。三角・▲ の前に 1 回だけ
+  if (upBox.later) { judgeBox = upBox; g.save(); place(10, 400, P.mult.x, P.mult.y, P.mult.k); clipRect(0, 400, 700, 180); drawJudgeText(S.t, 326); g.restore(); judgeBox = null; }
   // 画面の外の三角・▲(窓の縁。HUD の前)
   g.save(); place(ARENA.x, ARENA.y, F.x, F.y, M.s); g.translate(ARENA.x, ARENA.y); g.beginPath(); g.rect(0, 0, VIEW.w, VIEW.h); g.clip();
   drawOffscreenCues(S.t, beatAt(S.t), beatPulse(S.t));
@@ -4524,6 +4526,27 @@ function drawKeyCue(cx, cy, ac) {
   if (ac.kb === 'mp') smallText('MP 40', cx + w / 2 + 6, cy, C.pink, minPx(13, 12), 'left', 'bold');
 }
 
+// 判定の字。ACCENT・JUST(とリリースの段階)は倍率の横に 0.4 秒(プレイヤーの真上には出さない。ui 3、N1)。FAST / SLOW もここ。drawHud と同じ座標で描く(y = 左下の枠の上の端)
+function drawJudgeText(t, y) {
+  if (S.judge && t - S.judge.at < 0.4 && t >= S.judge.at - 0.05) {
+    const J = S.judge, B = judgeBox, k = Math.max(0, (t - J.at) / 0.4), up = !!B && B.upBottom !== undefined && J.up, least = 12 / viewScale;
+    let jx = ARENA.x + 12, jy = y + 112, sz0 = minPx(J.size, 14);
+    const widest = () => { g.font = `bold ${sz0 * 1.2}px sans-serif`; return g.measureText(J.text).width; }; // 出た瞬間の 1.2 倍の幅
+    if (up) { const h = B.upBottom - B.upTop; sz0 = Math.max(least, Math.min(sz0, h / (1.2 * 0.8))); jy = Math.min(jy, B.upBottom - sz0 * 1.2 * 0.4); } // 1.2 = 出た瞬間の大きさ、0.8 = 字の縦の長さ
+    else if (B?.x !== undefined) { // 大きさは出た時に決めて、消えるまで変えない
+      jx = B.x; J.fit ??= Math.max(least, sz0 * Math.min(1, (B.right - jx - 2.5) / widest())); sz0 = J.fit;
+      jy = Math.max(jy, B.top + sz0 * 0.6 + 3); // 0.6 = 出た瞬間の 1.2 倍の半分、3 = 縁
+    }
+    g.globalAlpha = 1 - k * k;
+    const sz = sz0 * (1 + 0.2 * Math.max(0, 1 - k * 5));
+    const fx0 = up ? jx + widest() + 6 : jx, fy = up ? jy : jy + sz * 0.85, fsz = minPx(11, 12), edge = (txt, x, size) => { g.save(); g.lineWidth = 5; if (up) g.lineJoin = 'round'; g.strokeStyle = up ? 'rgba(0,0,0,0.9)' : 'rgba(0,0,0,0.75)'; g.font = `bold ${size}px sans-serif`; g.textAlign = 'left'; g.textBaseline = 'middle'; g.strokeText(txt, x, jy); g.restore(); };
+    edge(J.text, jx, sz);
+    // 上げた時は連打の白い光の上なので、色の光の縁を重ねず黒い縁だけにし、FAST / SLOW にも付ける(N-56)
+    if (up) { smallText(J.text, jx, jy, J.color, sz, 'left', 'bold'); if (J.fs) edge(J.fs, fx0, fsz); } else neonText(J.text, jx, jy, J.color, sz, 'left');
+    if (J.fs) smallText(J.fs, fx0, fy, J.fs === 'FAST' ? '#8fd8ff' : '#ffb8a0', fsz, 'left', 'bold');
+    g.globalAlpha = 1;
+  }
+}
 function drawHud() {
   const t = S.t, pulse = beatPulse(t);
   // ボス HP
@@ -4630,23 +4653,7 @@ function drawHud() {
     const wP = gw * Math.min(1, pen / full);
     if (wP > 0) { rrect(gx + gw - Math.max(gh, wP), gy, Math.max(gh, wP), gh, gh / 2); g.fillStyle = '#6c7182'; g.fill(); }
   }
-  // ACCENT・JUST(とリリースの段階)は倍率の横に 0.4 秒(プレイヤーの真上には出さない。ui 3、N1)。FAST / SLOW もここ
-  if (S.judge && t - S.judge.at < 0.4 && t >= S.judge.at - 0.05) {
-    const J = S.judge, B = judgeBox, k = Math.max(0, (t - J.at) / 0.4), up = !!B && B.upBottom !== undefined && J.up, least = 12 / viewScale;
-    let jx = ARENA.x + 12, jy = y + 112, sz0 = minPx(J.size, 14);
-    const widest = () => { g.font = `bold ${sz0 * 1.2}px sans-serif`; return g.measureText(J.text).width; }; // 出た瞬間の 1.2 倍の幅
-    if (up) { const h = B.upBottom - B.upTop; sz0 = Math.max(least, Math.min(sz0, h / (1.2 * 0.8))); jy = Math.min(jy, B.upBottom - sz0 * 1.2 * 0.4); } // 1.2 = 出た瞬間の大きさ、0.8 = 字の縦の長さ
-    else if (B?.x !== undefined) { // 大きさは出た時に決めて、消えるまで変えない
-      jx = B.x; J.fit ??= Math.max(least, sz0 * Math.min(1, (B.right - jx - 2.5) / widest())); sz0 = J.fit;
-      jy = Math.max(jy, B.top + sz0 * 0.6 + 3); // 0.6 = 出た瞬間の 1.2 倍の半分、3 = 縁
-    }
-    g.globalAlpha = 1 - k * k;
-    const sz = sz0 * (1 + 0.2 * Math.max(0, 1 - k * 5));
-    g.save(); g.lineWidth = 5; g.strokeStyle = 'rgba(0,0,0,0.75)'; g.font = `bold ${sz}px sans-serif`; g.textAlign = 'left'; g.textBaseline = 'middle'; g.strokeText(S.judge.text, jx, jy); g.restore();
-    neonText(S.judge.text, jx, jy, S.judge.color, sz, 'left');
-    if (S.judge.fs) smallText(S.judge.fs, up ? jx + widest() + 6 : jx, up ? jy : jy + sz * 0.85, S.judge.fs === 'FAST' ? '#8fd8ff' : '#ffb8a0', minPx(11, 12), 'left', 'bold');
-    g.globalAlpha = 1;
-  }
+  if (!judgeBox?.later) drawJudgeText(t, y);
   // ノーツ外の回数:猶予の 8 割を超えてから出す(OFF m / ⌊√N⌋)
   {
     const grace = offGrace();
